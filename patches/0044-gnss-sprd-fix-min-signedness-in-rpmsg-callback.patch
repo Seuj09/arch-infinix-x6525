@@ -1,0 +1,35 @@
+From: Seuj09 <seuj09@users.noreply.github.com>
+Subject: [PATCH] gnss: sprd: fix min() signedness error in rpmsg callback
+
+In sprd_gnss_rpmsg_callback(), xlen is unsigned int while len is int
+(guaranteed > 0 inside the while (len > 0) loop). Linux 7.2's strict
+min() macro rejects mixed signedness at compile time. Use min_t(unsigned
+int, xlen, len) at both sites.
+---
+ drivers/gnss/sprd.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gnss/sprd.c b/drivers/gnss/sprd.c
+index 111111111111..222222222222 100644
+--- a/drivers/gnss/sprd.c
++++ b/drivers/gnss/sprd.c
+@@ -117,7 +117,7 @@ static int sprd_gnss_rpmsg_callback(struct rpmsg_device *rpdev, void *data,
+ 		case SPRD_MSG_RX_HEADER:
+ 			xlen = sizeof(struct sprd_msg_hdr) - priv->rx_pos;
+ 			memcpy((u8 *)&priv->rx_hdr + priv->rx_pos,
+-			       buf, min(xlen, len));
++			       buf, min_t(unsigned int, xlen, len));
+ 
+ 			if (xlen > len) {
+ 				priv->rx_pos += len;
+@@ -137,7 +137,7 @@ static int sprd_gnss_rpmsg_callback(struct rpmsg_device *rpdev, void *data,
+ 			xlen = be16_to_cpu(priv->rx_hdr.length) - priv->rx_pos;
+ 
+ 			if (be16_to_cpu(priv->rx_hdr.type) == SPRD_GNSS_EVT_NMEA)
+-				gnss_insert_raw(gdev, buf, min(xlen, len));
++				gnss_insert_raw(gdev, buf, min_t(unsigned int, xlen, len));
+ 
+ 			if (xlen > len) {
+ 				priv->rx_pos += len;
+-- 
+2.43.0

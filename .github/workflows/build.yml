@@ -79,15 +79,16 @@ jobs:
 
       - name: Assemble arch-x6525-m1.tar.gz bundle
         run: |
-          mkdir -p stage/efi stage/rootfs/lib/firmware stage/rootfs/lib/modules
+          mkdir -p stage/efi stage/rootfs/usr/lib/firmware stage/rootfs/usr/lib/modules
           cp -a out/efi/* stage/efi/
-          cp -a out/modules/lib/modules/* stage/rootfs/lib/modules/
+          cp -a out/modules/lib/modules/* stage/rootfs/usr/lib/modules/
           cp -a rootfs/* stage/rootfs/
           chmod +x stage/rootfs/usr/local/sbin/x6525-usb-gadget.sh \
                    stage/rootfs/etc/NetworkManager/dispatcher.d/90-x6525-disable-bgscan.sh
           for fw in firmware/*.tar.gz; do
-            tar -xzf "$fw" -C stage/rootfs/lib/firmware/
+            tar -xzf "$fw" -C stage/rootfs/usr/lib/firmware/
           done
+          chmod -R a+rX stage/rootfs/usr/lib/firmware/
           cp out/kernelrelease.txt stage/
           tar -czf arch-x6525-m1.tar.gz -C stage .
           ls -lh arch-x6525-m1.tar.gz
