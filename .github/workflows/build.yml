@@ -1,0 +1,101 @@
+name: Build Arch Linux ARM M1 (Infinix X6525)
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  KERNEL_REPO: https://codeberg.org/ums9230-mainline/linux
+  KERNEL_TAG: v7.2-rc6-ums9230-0
+
+jobs:
+  build-m1:
+    name: Kernel + DTB + Modules + GRUB2 ARM64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout arch-infinix-x6525
+        uses: actions/checkout@v4
+
+      - name: Install cross-compile and GRUB ARM64 tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev dwarves \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            device-tree-compiler cpio xz-utils zstd \
+            grub-efi-arm64-bin grub-common mtools dosfstools
+
+      - name: Clone mainline UMS9230 kernel (${{ env.KERNEL_TAG }})
+        run: |
+          git clone --depth 1 --branch "$KERNEL_TAG" "$KERNEL_REPO" kernel
+
+      - name: Apply curated X6525 M1 patches
+        run: |
+          cd kernel
+          for p in ../patches/0*.patch; do
+            echo "Applying $(basename "$p")..."
+            git apply --check "$p" || { echo "FAILED check: $p"; exit 1; }
+            git apply "$p"
+          done
+          echo "All $(ls ../patches/0*.patch | wc -l) M1 patches applied cleanly!"
+
+      - name: Configure and build kernel, DTB, and modules
+        run: |
+          cd kernel
+          cp ../config/arch-x6525.config .config
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          make -j"$(nproc)" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            Image sprd/ums9230-infinix-x6525.dtb modules
+          mkdir -p ../out/modules
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- \
+            INSTALL_MOD_PATH="$PWD/../out/modules" INSTALL_MOD_STRIP=1 modules_install
+          rm -f ../out/modules/lib/modules/*/build ../out/modules/lib/modules/*/source
+          cp arch/arm64/boot/Image ../out/Image
+          cp arch/arm64/boot/dts/sprd/ums9230-infinix-x6525.dtb ../out/ums9230-infinix-x6525.dtb
+          KREL=$(make -s ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- kernelrelease)
+          echo "KREL=$KREL" | tee ../out/kernelrelease.txt
+
+      - name: Build standalone ARM64 GRUB2 (BOOTAA64.EFI)
+        run: |
+          mkdir -p out/efi/EFI/BOOT out/efi/boot
+          cat > /tmp/grub-early.cfg <<'EOF'
+          search --no-floppy --file --set=root /EFI/BOOT/grub.cfg
+          set prefix=($root)/EFI/BOOT
+          configfile ($root)/EFI/BOOT/grub.cfg
+          EOF
+          grub-mkstandalone \
+            -O arm64-efi \
+            -o out/efi/EFI/BOOT/BOOTAA64.EFI \
+            --modules="part_gpt fat ext2 normal linux configfile search search_fs_file echo sleep reboot halt efi_gop all_video gfxterm font ls test true" \
+            "boot/grub/grub.cfg=/tmp/grub-early.cfg"
+          cp efi/grub.cfg out/efi/EFI/BOOT/grub.cfg
+          cp out/Image out/efi/boot/Image
+          cp out/ums9230-infinix-x6525.dtb out/efi/boot/ums9230-infinix-x6525.dtb
+          ls -lh out/efi/EFI/BOOT/ out/efi/boot/
+
+      - name: Assemble arch-x6525-m1.tar.gz bundle
+        run: |
+          mkdir -p stage/efi stage/rootfs/lib/firmware stage/rootfs/lib/modules
+          cp -a out/efi/* stage/efi/
+          cp -a out/modules/lib/modules/* stage/rootfs/lib/modules/
+          cp -a rootfs/* stage/rootfs/
+          chmod +x stage/rootfs/usr/local/sbin/x6525-usb-gadget.sh \
+                   stage/rootfs/etc/NetworkManager/dispatcher.d/90-x6525-disable-bgscan.sh
+          for fw in firmware/*.tar.gz; do
+            tar -xzf "$fw" -C stage/rootfs/lib/firmware/
+          done
+          cp out/kernelrelease.txt stage/
+          tar -czf arch-x6525-m1.tar.gz -C stage .
+          ls -lh arch-x6525-m1.tar.gz
+
+      - name: Upload Arch X6525 M1 bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch-x6525-m1
+          path: arch-x6525-m1.tar.gz
+          retention-days: 30

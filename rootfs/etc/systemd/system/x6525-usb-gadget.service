@@ -1,0 +1,13 @@
+[Unit]
+Description=Infinix X6525 USB Ethernet Gadget (NCM/RNDIS)
+DefaultDependencies=no
+After=sys-kernel-config.mount local-fs.target
+Before=systemd-networkd.service sshd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/x6525-usb-gadget.sh
+
+[Install]
+WantedBy=multi-user.target
