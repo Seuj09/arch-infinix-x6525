@@ -63,14 +63,52 @@ jobs:
         run: |
           mkdir -p out/efi/EFI/BOOT out/efi/boot
           cat > /tmp/grub-early.cfg <<'EOF'
-          search --no-floppy --file --set=root /EFI/BOOT/grub.cfg
-          set prefix=($root)/EFI/BOOT
-          configfile ($root)/EFI/BOOT/grub.cfg
+          insmod part_gpt
+          insmod fat
+          insmod ext2
+          insmod fdt
+          insmod linux
+          insmod regexp
+          insmod search
+          insmod search_fs_uuid
+          insmod search_fs_file
+
+          echo "=== Infinix X6525 Arch Linux ARM GRUB2 ==="
+          echo "cmdpath=$cmdpath prefix=$prefix root=$root"
+
+          set espdev=""
+          if regexp --set=1:espdev '^\(([^)]+)\)' "$cmdpath"; then
+              echo "Using ESP from cmdpath: ($espdev)"
+              set root="$espdev"
+          fi
+
+          if [ ! -f "($root)/boot/Image" ]; then
+              search --no-floppy --fs-uuid --set=root 439A-1EEC
+          fi
+          if [ ! -f "($root)/boot/Image" ]; then
+              search --no-floppy --file --set=root /boot/Image
+          fi
+
+          echo "Resolved root=($root)"
+
+          if [ -f "($root)/EFI/BOOT/grub.cfg" ]; then
+              configfile "($root)/EFI/BOOT/grub.cfg"
+          fi
+
+          if [ -f "($root)/boot/Image" ]; then
+              echo "Direct booting ($root)/boot/Image..."
+              linux ($root)/boot/Image root=/dev/mmcblk0p74 rw rootwait rootfstype=ext4 console=ttyS1,115200n8 console=tty0 fbcon=font:TER16x32 efi=noruntime earlycon=efifb loglevel=7 clk_ignore_unused pd_ignore_unused regulator_ignore_unused cpufreq.off=1
+              devicetree ($root)/boot/ums9230-infinix-x6525.dtb
+              boot
+          fi
+
+          echo "ERROR: /boot/Image not found! Available GRUB devices:"
+          ls
           EOF
           grub-mkstandalone \
             -O arm64-efi \
             -o out/efi/EFI/BOOT/BOOTAA64.EFI \
-            --modules="part_gpt fat ext2 normal linux configfile search search_fs_file echo sleep reboot halt efi_gop all_video gfxterm font ls test true" \
+            --modules="part_gpt fat ext2 normal linux fdt configfile search search_fs_file search_fs_uuid search_label regexp echo sleep reboot halt efi_gop all_video gfxterm font ls test true minicmd" \
             "boot/grub/grub.cfg=/tmp/grub-early.cfg"
           cp efi/grub.cfg out/efi/EFI/BOOT/grub.cfg
           cp out/Image out/efi/boot/Image
@@ -90,7 +128,7 @@ jobs:
           done
           chmod -R a+rX stage/rootfs/usr/lib/firmware/
           cp out/kernelrelease.txt stage/
-          tar -czf arch-x6525-m1.tar.gz -C stage .
+          tar --owner=0 --group=0 -czf arch-x6525-m1.tar.gz -C stage .
           ls -lh arch-x6525-m1.tar.gz
 
       - name: Upload Arch X6525 M1 bundle
