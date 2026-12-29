@@ -777,7 +777,7 @@ index 000000000..b6302ed10
 +	if (ret < 0)
 +		goto err_api_version;
 +
-+	s->nop_wq = alloc_workqueue("trusty-nop-wq", WQ_CPU_INTENSIVE, 0);
++	s->nop_wq = alloc_workqueue("trusty-nop-wq", WQ_CPU_INTENSIVE | WQ_PERCPU, 0);
 +	if (!s->nop_wq) {
 +		ret = -ENODEV;
 +		dev_err(&pdev->dev, "Failed create trusty-nop-wq\n");
@@ -4293,7 +4293,7 @@ new file mode 100644
 index 000000000..d69e9ce0f
 --- /dev/null
 +++ b/drivers/trusty/trusty-virtio.c
-@@ -0,0 +1,730 @@
+@@ -0,0 +1,738 @@
 +#include <linux/device.h>
 +#include <linux/err.h>
 +#include <linux/kernel.h>
@@ -4371,8 +4371,12 @@ index 000000000..d69e9ce0f
 +	struct trusty_vdev *tvdev;
 +
 +	list_for_each_entry(tvdev, &tctx->vdev_list, node) {
-+		for (i = 0; i < tvdev->vring_num; i++)
-+			vring_interrupt(0, tvdev->vrings[i].vq);
++		for (i = 0; i < tvdev->vring_num; i++) {
++			struct virtqueue *vq = READ_ONCE(tvdev->vrings[i].vq);
++
++			if (vq)
++				vring_interrupt(0, vq);
++		}
 +	}
 +}
 +
@@ -4568,8 +4572,10 @@ index 000000000..d69e9ce0f
 +
 +		/* delete vq */
 +		if (tvr->vq) {
-+			vring_del_virtqueue(tvr->vq);
-+			tvr->vq = NULL;
++			struct virtqueue *vq = tvr->vq;
++
++			WRITE_ONCE(tvr->vq, NULL);
++			vring_del_virtqueue(vq);
 +		}
 +		/* delete vring */
 +		if (tvr->vaddr) {
@@ -4615,6 +4621,7 @@ index 000000000..d69e9ce0f
 +	}
 +
 +	pa = virt_to_phys(tvr->vaddr);
++	tvr->paddr = pa;
 +	/* save vring address to shared structure */
 +	tvr->vr_descr->da = (u32)pa;
 +#ifdef CONFIG_PHYS_ADDR_T_64BIT
@@ -4630,18 +4637,19 @@ index 000000000..d69e9ce0f
 +	dev_info(&vdev->dev, "vring%d: va(pa)  %p(%llx) qsz %d notifyid %d\n",
 +		 id, tvr->vaddr, (u64)tvr->paddr, tvr->elem_num, tvr->notifyid);
 +
-+	tvr->vq = vring_new_virtqueue(id, tvr->elem_num, tvr->align,
-+				      vdev, true, ctx, tvr->vaddr,
-+				      trusty_virtio_notify, callback, name);
-+	if (!tvr->vq) {
-+		dev_err(&vdev->dev, "vring_new_virtqueue %s failed\n",
-+			name);
-+		goto err_new_virtqueue;
++	{
++		struct virtqueue *vq = vring_new_virtqueue(id, tvr->elem_num, tvr->align,
++							   vdev, true, ctx, tvr->vaddr,
++							   trusty_virtio_notify, callback, name);
++		if (!vq) {
++			dev_err(&vdev->dev, "vring_new_virtqueue %s failed\n",
++				name);
++			goto err_new_virtqueue;
++		}
++		vq->priv = tvr;
++		WRITE_ONCE(tvr->vq, vq);
++		return vq;
 +	}
-+
-+	tvr->vq->priv = tvr;
-+
-+	return tvr->vq;
 +
 +err_new_virtqueue:
 +	free_pages_exact(tvr->vaddr, tvr->size);

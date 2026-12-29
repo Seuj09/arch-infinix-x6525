@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Terminal
+GenericName=Terminal
+Comment=Terminal emulator for Plasma Mobile (software Qt Quick backend workaround for Mesa 26.3 Panfrost)
+Exec=env QT_QUICK_BACKEND=software qmlkonsole
+Icon=utilities-terminal
+Type=Application
+Categories=Qt;KDE;System;TerminalEmulator;
+StartupNotify=true
+SingleMainWindow=false
