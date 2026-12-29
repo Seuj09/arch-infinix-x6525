@@ -1,4 +1,4 @@
-name: Build Arch Linux ARM M1 (Infinix X6525)
+name: Build Arch Linux ARM M2 (Infinix X6525)
 
 on:
   push:
@@ -32,7 +32,7 @@ jobs:
         run: |
           git clone --depth 1 --branch "$KERNEL_TAG" "$KERNEL_REPO" kernel
 
-      - name: Apply curated X6525 M1 patches
+      - name: Apply curated X6525 M2 patches
         run: |
           cd kernel
           for p in ../patches/0*.patch; do
@@ -40,14 +40,14 @@ jobs:
             git apply --check "$p" || { echo "FAILED check: $p"; exit 1; }
             git apply "$p"
           done
-          echo "All $(ls ../patches/0*.patch | wc -l) M1 patches applied cleanly!"
+          echo "All $(ls ../patches/0*.patch | wc -l) M2 patches applied cleanly!"
 
       - name: Configure and build release kernel, DTB, and modules
         run: |
           cd kernel
           cp ../config/arch-x6525.config .config
           make ARCH=arm64 olddefconfig
-          grep -E "^(CONFIG_SECURITY_LANDLOCK|CONFIG_LOCKDEP|CONFIG_PROVE_LOCKING|CONFIG_DEBUG_INFO_NONE|CONFIG_EFI_STUB)=" .config || true
+          grep -E "^(CONFIG_SECURITY_LANDLOCK|CONFIG_LOCKDEP|CONFIG_PROVE_LOCKING|CONFIG_DEBUG_INFO_NONE|CONFIG_EFI_STUB|CONFIG_VIDEO_S5K3L6|CONFIG_VIDEO_OV8856|CONFIG_VIDEO_SPRD_VSP|CONFIG_LEDS_SPRD_FLASH|CONFIG_TRUSTY|CONFIG_TRUSTY_VIRTIO_IPC|CONFIG_SPRD_MODEM_REMOTEPROC)=" .config || true
           make -j"$(nproc)" ARCH=arm64 \
             Image sprd/ums9230-infinix-x6525.dtb modules
           mkdir -p ../out/modules
@@ -74,6 +74,9 @@ jobs:
                    stage/rootfs/usr/local/sbin/x6525-zram.sh \
                    stage/rootfs/usr/local/libexec/x6525-wait-drm \
                    stage/rootfs/usr/local/bin/x6525-start-plasma \
+                   stage/rootfs/usr/bin/x6525-trusty-bootcp \
+                   stage/rootfs/usr/bin/x6525-modem-nv \
+                   stage/rootfs/usr/bin/x6525-pmsys-fw \
                    stage/rootfs/etc/NetworkManager/dispatcher.d/90-x6525-disable-bgscan.sh
           for fw in firmware/*.tar.gz; do
             tar -xzf "$fw" -C stage/rootfs/usr/lib/firmware/

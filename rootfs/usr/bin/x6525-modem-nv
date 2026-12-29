@@ -1,0 +1,175 @@
+#!/bin/sh
+# Copy this phone's own modem images from its GPT partitions into /usr/lib/firmware/sprd.
+# Also extracts 64-byte AVB 2.0 footers for Trusty kernelbootcp verification.
+set -u
+
+dst=/usr/lib/firmware/sprd
+mkdir -p "$dst"
+
+for i in 1 2 3 4 5 6 7 8 9 10; do
+	if [ -d /dev/disk/by-partlabel ] || [ -d /dev/block/by-name ]; then
+		break
+	fi
+	sleep 0.5
+done
+
+slot=""
+if [ -r /proc/cmdline ]; then
+	slot=$(sed -nE 's/.*androidboot\.slot_suffix=(_[ab]).*/\1/p' /proc/cmdline)
+fi
+
+find_part() {
+	for name in "$@"; do
+		for dir in /dev/disk/by-partlabel /dev/block/by-name; do
+			if [ -e "$dir/$name" ]; then
+				echo "$dir/$name"
+				return 0
+			fi
+		done
+		for uevent in /sys/class/block/*/uevent; do
+			if [ -r "$uevent" ] && grep -qx "PARTNAME=$name" "$uevent"; then
+				dev=$(sed -n 's/^DEVNAME=//p' "$uevent")
+				if [ -n "$dev" ] && [ -e "/dev/$dev" ]; then
+					echo "/dev/$dev"
+					return 0
+				fi
+			fi
+		done
+	done
+	return 1
+}
+
+copy() {
+	file=$1
+	size=$2
+	shift 2
+
+	if [ -s "$dst/$file" ]; then
+		curr_size=$(stat -c %s "$dst/$file" 2>/dev/null || wc -c < "$dst/$file")
+		if [ "$curr_size" = "$size" ]; then
+			return 0
+		fi
+	fi
+
+	part=$(find_part "$@")
+	if [ -z "$part" ]; then
+		echo "x6525-modem-nv: no partition found for $file (tried: $*)" >&2
+		return 1
+	fi
+
+	if ! dd if="$part" of="$dst/.$file.tmp" bs=4096 \
+			count=$((size / 4096)) status=none; then
+		echo "x6525-modem-nv: could not read $part for $file" >&2
+		rm -f "$dst/.$file.tmp"
+		return 1
+	fi
+	mv "$dst/.$file.tmp" "$dst/$file"
+}
+
+copy_nv() {
+	file=$1
+	size=$2
+	shift 2
+
+	if [ -s "$dst/$file" ]; then
+		curr_size=$(stat -c %s "$dst/$file" 2>/dev/null || wc -c < "$dst/$file")
+		if [ "$curr_size" = "$size" ]; then
+			return 0
+		fi
+	fi
+
+	part=$(find_part "$@")
+	if [ -z "$part" ]; then
+		echo "x6525-modem-nv: no partition found for $file (tried: $*)" >&2
+		return 1
+	fi
+
+	magic=$(dd if="$part" bs=2 count=1 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n')
+	if [ "$magic" = "4e56" ] || [ "$magic" = "564e" ]; then
+		if ! dd if="$part" of="$dst/.$file.tmp" bs=512 skip=1 \
+				count=$((size / 512)) status=none; then
+			rm -f "$dst/.$file.tmp"
+			return 1
+		fi
+	else
+		if ! dd if="$part" of="$dst/.$file.tmp" bs=4096 \
+				count=$((size / 4096)) status=none; then
+			rm -f "$dst/.$file.tmp"
+			return 1
+		fi
+	fi
+	mv "$dst/.$file.tmp" "$dst/$file"
+}
+
+copy_runnv() {
+	mkdir -p /var/lib/sprd
+	runtarget=/var/lib/sprd/l_runtimenv.bin
+	if [ ! -s "$runtarget" ] || [ "$(stat -c %s "$runtarget" 2>/dev/null)" != "1179648" ]; then
+		part=$(find_part "$@")
+		extracted=0
+		if [ -n "$part" ]; then
+			magic=$(dd if="$part" bs=2 count=1 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n')
+			if [ "$magic" = "4e56" ] || [ "$magic" = "564e" ]; then
+				if dd if="$part" of="$runtarget.tmp" bs=512 skip=1 count=2304 status=none 2>/dev/null; then
+					mv "$runtarget.tmp" "$runtarget"
+					extracted=1
+				fi
+			fi
+		fi
+		if [ "$extracted" = "0" ]; then
+			dd if=/dev/zero of="$runtarget.tmp" bs=4096 count=288 status=none
+			mv "$runtarget.tmp" "$runtarget"
+		fi
+	fi
+	ln -sf "$runtarget" "$dst/l_runtimenv.bin"
+}
+
+extract_footer() {
+	img=$1
+	shift
+	footfile="$dst/$img.footer"
+	if [ -s "$footfile" ]; then
+		return 0
+	fi
+	part=$(find_part "$@")
+	if [ -n "$part" ]; then
+		part_size=$(blockdev --getsize64 "$part" 2>/dev/null || stat -c %s "$part" 2>/dev/null || echo 0)
+		if [ "$part_size" -ge 512 ]; then
+			skip_512=$(( (part_size - 512) / 512 ))
+			if dd if="$part" bs=512 skip="$skip_512" count=1 status=none 2>/dev/null | tail -c 64 > "$footfile.tmp"; then
+				if [ "$(stat -c %s "$footfile.tmp" 2>/dev/null)" = "64" ]; then
+					mv "$footfile.tmp" "$footfile"
+					return 0
+				fi
+				rm -f "$footfile.tmp"
+			fi
+		fi
+	fi
+	dd if=/dev/zero of="$footfile" bs=64 count=1 status=none
+}
+
+rc=0
+if [ "$slot" = "_b" ]; then
+	copy l_modem.bin 20447232 l_modem_b l_modem_a l_modem || rc=1
+	copy l_deltanv.bin 131072 l_deltanv_b l_deltanv_a l_deltanv || rc=1
+	copy_nv l_fixnv.bin 1048576 l_fixnv1_b l_fixnv1_a l_fixnv2_b l_fixnv2_a l_fixnv || rc=1
+	copy_runnv l_runtimenv2 l_runtimenv1 l_runtimenv || rc=1
+	copy l_gdsp.bin 4456448 l_gdsp_b l_gdsp_a l_gdsp || rc=1
+	copy l_ldsp.bin 11534336 l_ldsp_b l_ldsp_a l_ldsp || rc=1
+	extract_footer l_modem l_modem_b l_modem_a l_modem || true
+	extract_footer l_ldsp l_ldsp_b l_ldsp_a l_ldsp || true
+	extract_footer l_gdsp l_gdsp_b l_gdsp_a l_gdsp || true
+	extract_footer pm_sys pm_sys_b pm_sys_a pm_sys || true
+else
+	copy l_modem.bin 20447232 l_modem_a l_modem_b l_modem || rc=1
+	copy l_deltanv.bin 131072 l_deltanv_a l_deltanv_b l_deltanv || rc=1
+	copy_nv l_fixnv.bin 1048576 l_fixnv1_a l_fixnv1_b l_fixnv2_a l_fixnv2_b l_fixnv || rc=1
+	copy_runnv l_runtimenv1 l_runtimenv2 l_runtimenv || rc=1
+	copy l_gdsp.bin 4456448 l_gdsp_a l_gdsp_b l_gdsp || rc=1
+	copy l_ldsp.bin 11534336 l_ldsp_a l_ldsp_b l_ldsp || rc=1
+	extract_footer l_modem l_modem_a l_modem_b l_modem || true
+	extract_footer l_ldsp l_ldsp_a l_ldsp_b l_ldsp || true
+	extract_footer l_gdsp l_gdsp_a l_gdsp_b l_gdsp || true
+	extract_footer pm_sys pm_sys_a pm_sys_b pm_sys || true
+fi
+exit $rc

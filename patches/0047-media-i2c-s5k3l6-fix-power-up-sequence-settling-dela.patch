@@ -1,0 +1,98 @@
+From 869e55fdb34943f2305997264be523de6e7ea7dc Mon Sep 17 00:00:00 2001
+From: Seuj09 <jeus110310@gmail.com>
+Date: Tue, 29 Dec 2026 01:28:53 +0000
+Subject: [PATCH] media: i2c: s5k3l6: fix power-up sequence, settling delays,
+ and chip-id retry
+
+---
+ drivers/media/i2c/s5k3l6.c | 46 +++++++++++++++++++++++++-------------
+ 1 file changed, 31 insertions(+), 15 deletions(-)
+
+diff --git a/drivers/media/i2c/s5k3l6.c b/drivers/media/i2c/s5k3l6.c
+index 8b35a911a..d18de8de0 100644
+--- a/drivers/media/i2c/s5k3l6.c
++++ b/drivers/media/i2c/s5k3l6.c
+@@ -688,9 +688,21 @@ static const struct media_entity_operations s5k3l6_entity_ops = {
+ static int s5k3l6_identify_sensor(struct s5k3l6 *s5k3l6)
+ {
+ 	u64 val;
+-	int ret;
++	int ret, i;
++
++	/* Retry chip-id readout in case the sensor is still settling after reset. */
++	for (i = 0; i < 5; i++) {
++		ret = cci_read(s5k3l6->regmap, S5K3L6_REG_CHIP_ID, &val, NULL);
++		if (!ret) {
++			dev_info(s5k3l6->dev, "chip id read %d: 0x%llx\n", i, val);
++			if (val == S5K3L6_CHIP_ID)
++				break;
++		} else {
++			dev_info(s5k3l6->dev, "chip id read %d failed: %d\n", i, ret);
++		}
++		msleep(20);
++	}
+ 
+-	ret = cci_read(s5k3l6->regmap, S5K3L6_REG_CHIP_ID, &val, NULL);
+ 	if (ret)
+ 		return dev_err_probe(s5k3l6->dev, ret,
+ 				     "failed to read chip id\n");
+@@ -773,31 +785,35 @@ static int s5k3l6_power_on(struct device *dev)
+ 	struct s5k3l6 *s5k3l6 = to_s5k3l6(sd);
+ 	int ret;
+ 
++	/* Hold powerdown and reset asserted during supply ramp */
++	gpiod_set_value_cansleep(s5k3l6->powerdown_gpio, 1);
++	gpiod_set_value_cansleep(s5k3l6->reset_gpio, 1);
++
+ 	ret = regulator_bulk_enable(S5K3L6_NUM_SUPPLIES, s5k3l6->supplies);
+ 	if (ret)
+ 		return ret;
+ 
+-	usleep_range(10, 20);
+-
+-	ret = clk_prepare_enable(s5k3l6->mclk);
+-	if (ret)
+-		goto disable_regulators;
++	/* Allow power rails to stabilize */
++	usleep_range(2000, 3000);
+ 
++	/* Release powerdown and reset */
+ 	gpiod_set_value_cansleep(s5k3l6->powerdown_gpio, 0);
+-	usleep_range(USEC_PER_MSEC, 1200);
+-
+ 	gpiod_set_value_cansleep(s5k3l6->reset_gpio, 0);
+-	usleep_range(USEC_PER_MSEC, 1200);
++	usleep_range(2000, 3000);
+ 
+-	gpiod_set_value_cansleep(s5k3l6->reset_gpio, 1);
+-	usleep_range(400, 800);
+-	gpiod_set_value_cansleep(s5k3l6->reset_gpio, 0);
++	/* Enable MCLK after sensor core exits reset */
++	ret = clk_prepare_enable(s5k3l6->mclk);
++	if (ret)
++		goto disable_regulators;
+ 
+-	usleep_range(10 * USEC_PER_MSEC, 11 * USEC_PER_MSEC);
++	/* S5K3L6 requires settling time after MCLK before I2C access */
++	usleep_range(2000, 3000);
+ 
+ 	return 0;
+ 
+ disable_regulators:
++	gpiod_set_value_cansleep(s5k3l6->reset_gpio, 1);
++	gpiod_set_value_cansleep(s5k3l6->powerdown_gpio, 1);
+ 	regulator_bulk_disable(S5K3L6_NUM_SUPPLIES, s5k3l6->supplies);
+ 
+ 	return ret;
+@@ -859,7 +875,7 @@ static int s5k3l6_probe(struct i2c_client *client)
+ 				     "failed to get reset GPIO\n");
+ 
+ 	s5k3l6->powerdown_gpio =
+-		devm_gpiod_get_optional(s5k3l6->dev, "power-down", GPIOD_OUT_LOW);
++		devm_gpiod_get_optional(s5k3l6->dev, "power-down", GPIOD_OUT_HIGH);
+ 	if (IS_ERR(s5k3l6->powerdown_gpio))
+ 		return dev_err_probe(s5k3l6->dev,
+ 				     PTR_ERR(s5k3l6->powerdown_gpio),
+-- 
+2.34.1
+

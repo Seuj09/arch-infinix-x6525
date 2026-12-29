@@ -1,0 +1,31 @@
+From 25a9dcd7350113ec26159a24c8f0608bfe31890e Mon Sep 17 00:00:00 2001
+From: Seuj09 <jeus110310@gmail.com>
+Date: Tue, 29 Dec 2026 01:28:54 +0000
+Subject: [PATCH] dt-bindings: media: ov8856: add powerdown-gpios
+
+---
+ .../devicetree/bindings/media/i2c/ovti,ov8856.yaml        | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/media/i2c/ovti,ov8856.yaml b/Documentation/devicetree/bindings/media/i2c/ovti,ov8856.yaml
+index 5377ae72c..9c6c09bc6 100644
+--- a/Documentation/devicetree/bindings/media/i2c/ovti,ov8856.yaml
++++ b/Documentation/devicetree/bindings/media/i2c/ovti,ov8856.yaml
+@@ -60,6 +60,14 @@ properties:
+       This corresponds to the hardware pin XSHUTDOWN which is physically
+       active low.
+ 
++  powerdown-gpios:
++    description:
++      The phandle and specifier for an optional GPIO that controls the
++      sensor's power-down (standby) pin. The pin is active high, so driving it
++      high puts the sensor in standby, and it is driven low once the supplies
++      and the external clock are stable.
++    maxItems: 1
++
+   orientation: true
+   rotation: true
+ 
+-- 
+2.34.1
+

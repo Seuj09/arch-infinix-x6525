@@ -1,0 +1,87 @@
+From d362171db99408053fd90a5f85d52385aec2a03d Mon Sep 17 00:00:00 2001
+From: Seuj09 <jeus110310@gmail.com>
+Date: Tue, 29 Dec 2026 01:28:57 +0000
+Subject: [PATCH] arm64: dts: sprd: infinix-x6525: describe AW36515 and
+ OCP81375 flash chips on i2c5
+
+---
+ .../boot/dts/sprd/ums9230-infinix-x6525.dts   | 63 +++++++++++++++++++
+ 1 file changed, 63 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/sprd/ums9230-infinix-x6525.dts b/arch/arm64/boot/dts/sprd/ums9230-infinix-x6525.dts
+index 08dcd6208..59024d1f2 100644
+--- a/arch/arm64/boot/dts/sprd/ums9230-infinix-x6525.dts
++++ b/arch/arm64/boot/dts/sprd/ums9230-infinix-x6525.dts
+@@ -387,6 +387,69 @@
+ 	};
+ };
+ 
++/*
++ * Flashlight: two dual-LED flash chips on i2c5, an AW36515 at 0x63 and an
++ * OCP81375 at 0x64 (stock i2c@20210000: flash-ic@63 / flash_ic_ocp81375@64).
++ * The vendor driver drives them over I2C alone, and the stock device tree's
++ * torch-enable pin (ap_gpio 137) is only used by a different vendor module that
++ * is not bound on this phone, so no GPIO is described. Which LED channel is the
++ * rear light and which the front one is not known yet: the channels are named
++ * neutrally, the first one white:flash (what Phosh and the shake service drive),
++ * and have to be tried on the phone (tools/check-torch.sh).
++ */
++&i2c5 {
++	status = "okay";
++	#address-cells = <1>;
++	#size-cells = <0>;
++
++	flash@64 {
++		compatible = "sprd,flash-ocp81375";
++		reg = <0x64>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		/* Neither channel lit anything on the test phone; kept described,
++		 * numbered after the two that do so the plain name is the rear. */
++		led@0 {
++			reg = <0>;
++			color = <LED_COLOR_ID_WHITE>;
++			function = LED_FUNCTION_FLASH;
++			function-enumerator = <2>;
++		};
++
++		led@1 {
++			reg = <1>;
++			color = <LED_COLOR_ID_WHITE>;
++			function = LED_FUNCTION_FLASH;
++			function-enumerator = <3>;
++		};
++	};
++
++	flash@63 {
++		compatible = "awinic,aw36515";
++		reg = <0x63>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		/* Front light: white:flash-1 (max_brightness 48). */
++		led@0 {
++			reg = <0>;
++			color = <LED_COLOR_ID_WHITE>;
++			function = LED_FUNCTION_FLASH;
++			function-enumerator = <1>;
++		};
++
++		/* Rear light, the plain white:flash (max_brightness 48): the name
++		 * an app that takes "the" flash will pick. */
++		led@1 {
++			reg = <1>;
++			color = <LED_COLOR_ID_WHITE>;
++			function = LED_FUNCTION_FLASH;
++		};
++	};
++};
++
++
+ &i2c3 {
+ 	status = "okay";
+ 	#address-cells = <1>;
+-- 
+2.34.1
+

@@ -1,0 +1,25 @@
+[Unit]
+Description=Extract X6525 modem images, unlock DDR via Trusty, and start modem CP
+After=local-fs.target x6525-pmsys.service
+Before=ModemManager.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=30
+ExecStart=/usr/bin/x6525-modem-nv
+ExecStart=-/usr/bin/modprobe trusty
+ExecStart=-/usr/bin/modprobe trusty-irq
+ExecStart=-/usr/bin/modprobe trusty-virtio
+ExecStart=-/usr/bin/modprobe trusty-ipc
+ExecStart=-/usr/bin/x6525-trusty-bootcp unlock
+ExecStart=-/usr/bin/modprobe sprd_pmsys
+ExecStart=/usr/bin/modprobe sprd_modem
+ExecStart=-/usr/bin/modprobe rpmsg_sprd_sipc
+ExecStart=-/usr/bin/modprobe rpmsg_wwan_ctrl
+ExecStart=-/usr/bin/modprobe rpmsg_wwan_net
+ExecStart=-/usr/bin/modprobe wwan
+ExecStart=-/bin/sh -c 'found=0; for d in /sys/class/remoteproc/remoteproc*; do [ -d "$$d" ] || continue; fw=$$(cat "$$d/firmware" 2>/dev/null); nm=$$(cat "$$d/name" 2>/dev/null); case "$$fw" in *l_modem*) ;; *) case "$$nm" in *wcn*|*WCN*|*pm*|*PM*) continue ;; *modem*|*MODEM*|*cp*) ;; *) continue ;; esac ;; esac; found=1; st=$$(cat "$$d/state" 2>/dev/null); echo "x6525-modem: $$d name=$$nm fw=$$fw state=$$st"; [ "$$st" = running ] || echo start > "$$d/state"; done; [ "$$found" = 1 ] || echo "x6525-modem: no modem remoteproc found" >&2'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

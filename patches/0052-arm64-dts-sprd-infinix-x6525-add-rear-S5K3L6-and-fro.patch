@@ -1,0 +1,182 @@
+From 15ffb34520b221646ef9137f8440c4be5d4980c1 Mon Sep 17 00:00:00 2001
+From: Seuj09 <jeus110310@gmail.com>
+Date: Tue, 29 Dec 2026 01:28:56 +0000
+Subject: [PATCH] arm64: dts: sprd: infinix-x6525: add rear S5K3L6 and front
+ OV8856 cameras
+
+---
+ .../boot/dts/sprd/ums9230-infinix-x6525.dts   | 151 ++++++++++++++++++
+ 1 file changed, 151 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/sprd/ums9230-infinix-x6525.dts b/arch/arm64/boot/dts/sprd/ums9230-infinix-x6525.dts
+index e2a71c114..08dcd6208 100644
+--- a/arch/arm64/boot/dts/sprd/ums9230-infinix-x6525.dts
++++ b/arch/arm64/boot/dts/sprd/ums9230-infinix-x6525.dts
+@@ -30,6 +30,7 @@
+ #include <dt-bindings/input/input.h>
+ #include <dt-bindings/gpio/gpio.h>
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
++#include <dt-bindings/media/sprd-camsys.h>
+ #include <dt-bindings/usb/pd.h>
+ 
+ #include "ums9230.dtsi"
+@@ -556,6 +557,156 @@
+ 	status = "okay";
+ };
+ 
++/* ---- camera -------------------------------------------------------------
++ * The stock system identifies the rear sensor as an S5K3L6 (slot 0,
++ * "s5k3l6" in /odm/etc/sensor_config.xml) and the front sensor as a 4-lane
++ * OV8856 (slot 1, "ov8856_4lane").
++ *
++ * The stock device tree carries placeholder I2C addresses (<0x20> on
++ * sensor-main and <0x5a> on sensor-sub) because the vendor camera HAL
++ * (libcamsensor.so) overrides client->addr at runtime via
++ * SPRD_SENSOR_IO_SET_I2C_ADDR using major_i2c_addr from each sensor library:
++ *   - Rear S5K3L6 (slot 0 = sensor-main on i2c0): major_i2c_addr = 0x10
++ *     (7-bit 0x10), reset on ap_gpio 44, power-down on ap_gpio 46, AVDD
++ *     from vddcama0 (2.8 V), DVDD from vddcamd0 (1.05 V), I/O from vddcamio
++ *     (1.8 V), CLK_SENSOR0 at 24 MHz, and vendor sprd,phyid = <2> ("2p2ro",
++ *     the 4-lane combined RO M+S CSI-2 D-PHY, CAMSYS_CSI_RO_M_S in mainline).
++ *   - Front OV8856 (slot 1 = sensor-sub on i2c1): major_i2c_addr = 0x36
++ *     (7-bit 0x36), reset on ap_gpio 41, power-down on ap_gpio 40, AVDD
++ *     from vddcama1 (2.8 V), DVDD from vddcamd1 (1.2 V), I/O from vddcamio
++ *     (1.8 V), CLK_SENSOR1 at 19.2 MHz (for mainline ov8856.c's PLL tables),
++ *     and vendor sprd,phyid = <0> ("4lane", the 4-lane CSI-2 D-PHY,
++ *     CAMSYS_CSI_4LANE in mainline).
++ *   - The sensor-main2 socket is the decorative second rear lens
++ *     ("fakeserial" in the HAL).
++ */
++&vddcamio {
++	regulator-min-microvolt = <1800000>;
++	regulator-max-microvolt = <1800000>;
++};
++
++&vddcama0 {
++	regulator-min-microvolt = <2800000>;
++	regulator-max-microvolt = <2800000>;
++};
++
++&vddcama1 {
++	regulator-min-microvolt = <2800000>;
++	regulator-max-microvolt = <2800000>;
++};
++
++&vddcamd0 {
++	regulator-min-microvolt = <1050000>;
++	regulator-max-microvolt = <1050000>;
++};
++
++&vddcamd1 {
++	regulator-min-microvolt = <1200000>;
++	regulator-max-microvolt = <1200000>;
++};
++
++&i2c0 {
++	status = "okay";
++	clock-frequency = <400000>;
++	#address-cells = <1>;
++	#size-cells = <0>;
++
++	camera@10 {
++		compatible = "samsung,s5k3l6";
++		reg = <0x10>;
++		reset-gpios = <&ap_gpio 44 GPIO_ACTIVE_LOW>;
++		power-down-gpios = <&ap_gpio 46 GPIO_ACTIVE_HIGH>;
++
++		clocks = <&mm_gate CLK_MM_SENSOR0_EB>;
++		clock-names = "mclk";
++		assigned-clocks = <&mm_clk CLK_SENSOR0>;
++		assigned-clock-parents = <&pll1 CLK_TWPLL_48M>;
++		assigned-clock-rates = <24000000>;
++
++		vddio-supply = <&vddcamio>;
++		vdda-supply = <&vddcama0>;
++		vddd-supply = <&vddcamd0>;
++
++		rotation = <90>;
++		orientation = <1>;
++
++		port {
++			s5k3l6_ep: endpoint {
++				data-lanes = <1 2 3 4>;
++				link-frequencies = /bits/ 64
++					<600000000 284000000 153000000>;
++				remote-endpoint = <&csi_ro_m_s_ep>;
++			};
++		};
++	};
++};
++
++&i2c1 {
++	status = "okay";
++	clock-frequency = <400000>;
++	#address-cells = <1>;
++	#size-cells = <0>;
++
++	camera@36 {
++		compatible = "ovti,ov8856";
++		reg = <0x36>;
++		reset-gpios = <&ap_gpio 41 GPIO_ACTIVE_LOW>;
++		powerdown-gpios = <&ap_gpio 40 GPIO_ACTIVE_HIGH>;
++
++		clocks = <&mm_gate CLK_MM_SENSOR1_EB>;
++		clock-names = "xvclk";
++		clock-frequency = <19200000>;
++		assigned-clocks = <&mm_clk CLK_SENSOR1>;
++		assigned-clock-parents = <&pll1 CLK_TWPLL_96M>;
++		assigned-clock-rates = <19200000>;
++
++		dovdd-supply = <&vddcamio>;
++		avdd-supply = <&vddcama1>;
++		dvdd-supply = <&vddcamd1>;
++
++		rotation = <270>;
++		orientation = <0>;
++
++		port {
++			ov8856_ep: endpoint {
++				data-lanes = <1 2 3 4>;
++				link-frequencies = /bits/ 64
++					<360000000 180000000>;
++				remote-endpoint = <&csi_4lane_ep>;
++			};
++		};
++	};
++};
++
++&camsys {
++	status = "okay";
++
++	ports {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		/* 4-lane port (vendor phyid 0, "4lane"): the front OV8856 camera */
++		port@CAMSYS_CSI_4LANE {
++			reg = <CAMSYS_CSI_4LANE>;
++
++			csi_4lane_ep: endpoint {
++				data-lanes = <0 1 2 3>;
++				remote-endpoint = <&ov8856_ep>;
++			};
++		};
++
++		/* 4-lane RO M+S port (vendor phyid 2, "2p2ro"): the rear S5K3L6 camera */
++		port@CAMSYS_CSI_RO_M_S {
++			reg = <CAMSYS_CSI_RO_M_S>;
++
++			csi_ro_m_s_ep: endpoint {
++				data-lanes = <0 1 2 3>;
++				remote-endpoint = <&s5k3l6_ep>;
++			};
++		};
++	};
++};
++
+ /* ---- display ------------------------------------------------------------
+  * Confirmed on the device's own cmdline: lcd_name=lcd_td4160_hx_mipi_hdp_x6525,
+  * i.e. the TD4160 HX variant at 720x1612. No mainline driver exists for it yet;
+-- 
+2.34.1
+

@@ -1,0 +1,60 @@
+#!/bin/sh
+# Copy this phone's pmsys image out of its pm_sys partition.
+set -u
+
+dst=/usr/lib/firmware/sprd
+mkdir -p "$dst"
+
+if [ -s "$dst/pm_sys.bin" ]; then
+	exit 0
+fi
+
+for i in 1 2 3 4 5 6 7 8 9 10; do
+	if [ -d /dev/disk/by-partlabel ] || [ -d /dev/block/by-name ]; then
+		break
+	fi
+	sleep 0.5
+done
+
+slot=""
+if [ -r /proc/cmdline ]; then
+	slot=$(sed -nE 's/.*androidboot\.slot_suffix=(_[ab]).*/\1/p' /proc/cmdline)
+fi
+
+find_part() {
+	for name in "$@"; do
+		for dir in /dev/disk/by-partlabel /dev/block/by-name; do
+			if [ -e "$dir/$name" ]; then
+				echo "$dir/$name"
+				return 0
+			fi
+		done
+		for uevent in /sys/class/block/*/uevent; do
+			if [ -r "$uevent" ] && grep -qx "PARTNAME=$name" "$uevent"; then
+				dev=$(sed -n 's/^DEVNAME=//p' "$uevent")
+				if [ -n "$dev" ] && [ -e "/dev/$dev" ]; then
+					echo "/dev/$dev"
+					return 0
+				fi
+			fi
+		done
+	done
+	return 1
+}
+
+if [ "$slot" = "_b" ]; then
+	part=$(find_part pm_sys_b pm_sys_a pm_sys)
+else
+	part=$(find_part pm_sys_a pm_sys_b pm_sys)
+fi
+
+if [ -z "$part" ]; then
+	echo "x6525-pmsys-fw: no pm_sys partition found" >&2
+	exit 1
+fi
+if ! dd if="$part" of="$dst/.pm_sys.bin.tmp" bs=4096 count=704 status=none; then
+	echo "x6525-pmsys-fw: could not read $part" >&2
+	rm -f "$dst/.pm_sys.bin.tmp"
+	exit 1
+fi
+mv "$dst/.pm_sys.bin.tmp" "$dst/pm_sys.bin"
