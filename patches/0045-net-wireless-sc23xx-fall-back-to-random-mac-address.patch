@@ -1,0 +1,39 @@
+From: Seuj09 <seuj09@users.noreply.github.com>
+Subject: [PATCH] wifi: sc23xx: fall back to a random MAC address when DT has none
+
+When booted via UEFI (edk2-sprd + systemd-boot) without U-Boot patching
+local-mac-address in the device tree, channel@7 carries the placeholder
+all-zero address [00 00 00 00 00 00]. device_get_mac_address() rejects
+it and leaves sdev->mac_addr all-zero, causing routers to drop the WPA2
+4-way handshake. Fall back to eth_random_addr() when no valid MAC is
+provided by firmware/DT, matching btsprdsipc.
+---
+ drivers/net/wireless/unisoc/main.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/unisoc/main.c b/drivers/net/wireless/unisoc/main.c
+index 111111111111..222222222222 100644
+--- a/drivers/net/wireless/unisoc/main.c
++++ b/drivers/net/wireless/unisoc/main.c
+@@ -3,6 +3,7 @@
+  * Copyright (C) 2025 Otto Pflüger
+  */
+ 
++#include <linux/etherdevice.h>
+ #include <linux/firmware.h>
+ #include <linux/rtnetlink.h>
+ 
+@@ -415,7 +416,10 @@ struct sc23xx_dev *sc23xx_alloc_device(struct device *dev, size_t size,
+ 	sdev = wiphy_priv(wiphy);
+ 	sdev->wiphy = wiphy;
+ 	sdev->bus_ops = bus_ops;
+-	device_get_mac_address(dev, sdev->mac_addr);
++	if (device_get_mac_address(dev, sdev->mac_addr) || !is_valid_ether_addr(sdev->mac_addr)) {
++		eth_random_addr(sdev->mac_addr);
++		dev_info(dev, "no valid local-mac-address, using %pM\n", sdev->mac_addr);
++	}
+ 
+ 	sdev->evt_wq = alloc_ordered_workqueue("%s-events", 0,
+ 					       wiphy_name(wiphy));
+-- 
+2.43.0

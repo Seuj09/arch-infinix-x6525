@@ -3,3 +3,7 @@ SUBSYSTEM=="platform", KERNEL=="23100000.gpu", ATTR{power/control}="on"
 
 # Bind OmniVision TCM touchscreen to DSI-1 output for Wayland rotation
 SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="omnivision_tcm_touch", ENV{WL_OUTPUT}="DSI-1"
+
+# Stable DRM symlinks for sprd-drm display scanout and Mali-G57 Panfrost render node
+ACTION=="add", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", DEVPATH=="*/display-subsystem/drm/card[0-9]*", SYMLINK+="dri/x6525-primary"
+ACTION=="add", SUBSYSTEM=="drm", KERNEL=="renderD[0-9]*", DEVPATH=="*23100000.gpu*", SYMLINK+="dri/x6525-render"

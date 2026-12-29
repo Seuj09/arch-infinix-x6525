@@ -1,0 +1,28 @@
+#!/bin/sh
+link=/dev/dri/x6525-primary
+/sbin/modprobe panfrost 2>/dev/null || true
+r=0
+while [ "$r" -lt 15 ] && [ ! -c /dev/dri/renderD128 ]; do
+    sleep 1
+    r=$((r + 1))
+done
+i=0
+while [ "$i" -lt 40 ]; do
+    for c in /sys/class/drm/card[0-9]*; do
+        [ -e "$c" ] || continue
+        case "$(readlink -f "$c")" in
+        */display-subsystem/drm/card[0-9]*)
+            n=${c##*/}
+            if [ -c "/dev/dri/$n" ]; then
+                ln -sf "/dev/dri/$n" "$link"
+                echo "x6525-wait-drm: $link -> /dev/dri/$n" >&2
+                exit 0
+            fi
+            ;;
+        esac
+    done
+    sleep 1
+    i=$((i + 1))
+done
+echo "x6525-wait-drm: no sprd display card after 40 s" >&2
+exit 0

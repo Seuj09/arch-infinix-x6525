@@ -1,0 +1,11 @@
+[Unit]
+Description=Infinix X6525 2.5 GiB zstd ZRAM Swap
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/x6525-zram.sh
+
+[Install]
+WantedBy=multi-user.target

@@ -13,7 +13,7 @@ env:
 
 jobs:
   build-m1:
-    name: Kernel + DTB + Modules + GRUB2 ARM64
+    name: Kernel + DTB + Modules + systemd-boot Bundle
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
 
@@ -21,13 +21,12 @@ jobs:
       - name: Checkout arch-infinix-x6525
         uses: actions/checkout@v4
 
-      - name: Install build and GRUB ARM64 tools
+      - name: Install kernel build tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential bc bison flex libssl-dev libelf-dev dwarves \
-            device-tree-compiler cpio xz-utils zstd \
-            grub-efi-arm64-bin grub-common mtools dosfstools
+            build-essential bc bison flex libssl-dev libelf-dev \
+            device-tree-compiler cpio xz-utils zstd
 
       - name: Clone mainline UMS9230 kernel (${{ env.KERNEL_TAG }})
         run: |
@@ -43,11 +42,12 @@ jobs:
           done
           echo "All $(ls ../patches/0*.patch | wc -l) M1 patches applied cleanly!"
 
-      - name: Configure and build kernel, DTB, and modules
+      - name: Configure and build release kernel, DTB, and modules
         run: |
           cd kernel
           cp ../config/arch-x6525.config .config
           make ARCH=arm64 olddefconfig
+          grep -E "^(CONFIG_SECURITY_LANDLOCK|CONFIG_LOCKDEP|CONFIG_PROVE_LOCKING|CONFIG_DEBUG_INFO_NONE|CONFIG_EFI_STUB)=" .config || true
           make -j"$(nproc)" ARCH=arm64 \
             Image sprd/ums9230-infinix-x6525.dtb modules
           mkdir -p ../out/modules
@@ -59,73 +59,28 @@ jobs:
           KREL=$(make -s ARCH=arm64 kernelrelease)
           echo "KREL=$KREL" | tee ../out/kernelrelease.txt
 
-      - name: Build standalone ARM64 GRUB2 (BOOTAA64.EFI)
-        run: |
-          mkdir -p out/efi/EFI/BOOT out/efi/boot
-          cat > /tmp/grub-early.cfg <<'EOF'
-          insmod part_gpt
-          insmod fat
-          insmod ext2
-          insmod fdt
-          insmod linux
-          insmod regexp
-          insmod search
-          insmod search_fs_uuid
-          insmod search_fs_file
-
-          echo "=== Infinix X6525 Arch Linux ARM GRUB2 ==="
-          echo "cmdpath=$cmdpath prefix=$prefix root=$root"
-
-          set espdev=""
-          if regexp --set=1:espdev '^\(([^)]+)\)' "$cmdpath"; then
-              echo "Using ESP from cmdpath: ($espdev)"
-              set root="$espdev"
-          fi
-
-          if [ ! -f "($root)/boot/Image" ]; then
-              search --no-floppy --fs-uuid --set=root 439A-1EEC
-          fi
-          if [ ! -f "($root)/boot/Image" ]; then
-              search --no-floppy --file --set=root /boot/Image
-          fi
-
-          echo "Resolved root=($root)"
-
-          if [ -f "($root)/EFI/BOOT/grub.cfg" ]; then
-              configfile "($root)/EFI/BOOT/grub.cfg"
-          fi
-
-          if [ -f "($root)/boot/Image" ]; then
-              echo "Direct booting ($root)/boot/Image..."
-              linux ($root)/boot/Image root=/dev/mmcblk0p74 rw rootwait rootfstype=ext4 console=ttyS1,115200n8 console=tty0 fbcon=font:TER16x32 efi=noruntime earlycon=efifb loglevel=7 clk_ignore_unused pd_ignore_unused regulator_ignore_unused cpufreq.off=1
-              devicetree ($root)/boot/ums9230-infinix-x6525.dtb
-              boot
-          fi
-
-          echo "ERROR: /boot/Image not found! Available GRUB devices:"
-          ls
-          EOF
-          grub-mkstandalone \
-            -O arm64-efi \
-            -o out/efi/EFI/BOOT/BOOTAA64.EFI \
-            --modules="part_gpt fat ext2 normal linux fdt configfile search search_fs_file search_fs_uuid search_label regexp echo sleep reboot halt efi_gop all_video gfxterm font ls test true minicmd" \
-            "boot/grub/grub.cfg=/tmp/grub-early.cfg"
-          cp efi/grub.cfg out/efi/EFI/BOOT/grub.cfg
-          cp out/Image out/efi/boot/Image
-          cp out/ums9230-infinix-x6525.dtb out/efi/boot/ums9230-infinix-x6525.dtb
-          ls -lh out/efi/EFI/BOOT/ out/efi/boot/
-
       - name: Assemble arch-x6525-m1.tar.gz bundle
         run: |
-          mkdir -p stage/efi stage/rootfs/usr/lib/firmware stage/rootfs/usr/lib/modules
-          cp -a out/efi/* stage/efi/
+          mkdir -p stage/efi/boot stage/efi/loader/entries \
+                   stage/rootfs/usr/lib/firmware/postmarketos/sprd \
+                   stage/rootfs/usr/lib/modules \
+                   stage/rootfs/usr/share/alsa/ucm2/conf.d/infinix-x6525
+          cp out/Image stage/efi/boot/Image
+          cp out/ums9230-infinix-x6525.dtb stage/efi/boot/ums9230-infinix-x6525.dtb
+          cp -a efi/loader/* stage/efi/loader/
           cp -a out/modules/lib/modules/* stage/rootfs/usr/lib/modules/
           cp -a rootfs/* stage/rootfs/
           chmod +x stage/rootfs/usr/local/sbin/x6525-usb-gadget.sh \
+                   stage/rootfs/usr/local/sbin/x6525-zram.sh \
+                   stage/rootfs/usr/local/libexec/x6525-wait-drm \
+                   stage/rootfs/usr/local/bin/x6525-start-plasma \
                    stage/rootfs/etc/NetworkManager/dispatcher.d/90-x6525-disable-bgscan.sh
           for fw in firmware/*.tar.gz; do
             tar -xzf "$fw" -C stage/rootfs/usr/lib/firmware/
           done
+          ln -sf ../../hdl_firmware_01.img stage/rootfs/usr/lib/firmware/postmarketos/sprd/hdl_firmware_01.img
+          ln -sf ../../Unisoc/ums9230/infinix-x6525/infinix-x6525.conf \
+                 stage/rootfs/usr/share/alsa/ucm2/conf.d/infinix-x6525/infinix-x6525.conf
           chmod -R a+rX stage/rootfs/usr/lib/firmware/
           cp out/kernelrelease.txt stage/
           tar --owner=0 --group=0 -czf arch-x6525-m1.tar.gz -C stage .
