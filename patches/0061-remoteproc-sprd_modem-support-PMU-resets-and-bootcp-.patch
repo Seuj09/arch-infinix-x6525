@@ -17,7 +17,7 @@ index 15e6d20de..8502b7f3b 100644
  	 * kernel copies to the modem's cpcmdline region.
  	 */
  	sprd,cp-cmdline = "androidboot.mode=normal ltemode=lcsfb rfboard.id=2 rfhw.id=41008 crystal=6 32k.less=1 marlin.clktype=1 power.from.extern=0 androidboot.pmic.chipid=2730 cpcmdline=end";
-+	sprd,syscon-pmu-apb = <&pmu_apb>;
++	sprd,syscon-pmu-apb = <&pmu_apb_regs>;
  	status = "okay";
  };
  
