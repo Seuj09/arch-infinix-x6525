@@ -1,15 +1,15 @@
 [Unit]
 Description=Extract X6525 modem images, unlock DDR via Trusty, and start modem CP
 After=local-fs.target x6525-pmsys.service
-Before=ModemManager.service
 
 [Service]
 Type=oneshot
-TimeoutStartSec=30
+TimeoutStartSec=15
 ExecStart=/usr/bin/x6525-modem-nv
+ExecStart=-/usr/bin/modprobe trusty-ipc
 ExecStart=-/usr/bin/modprobe trusty
 ExecStart=-/usr/bin/modprobe trusty-irq
-ExecStart=-/usr/bin/modprobe trusty-ipc
+ExecStart=-/usr/bin/modprobe trusty-log
 ExecStart=-/usr/bin/modprobe trusty-virtio
 ExecStart=-/usr/bin/x6525-trusty-bootcp unlock
 ExecStart=-/usr/bin/modprobe sprd_pmsys

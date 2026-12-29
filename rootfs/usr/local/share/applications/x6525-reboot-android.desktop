@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Reboot to Android
+GenericName=Switch to Slot B
+Comment=Switch active A/B slot to Android (Slot B) and reboot
+Exec=sudo /usr/local/bin/reboot-android
+Icon=system-reboot
+Type=Application
+Categories=System;
+Terminal=false
+StartupNotify=false
