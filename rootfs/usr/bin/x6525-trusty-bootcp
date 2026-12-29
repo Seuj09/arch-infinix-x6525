@@ -10,17 +10,40 @@ import time
 IOC_CONNECT = 0x40087280
 TIPC_DEV = "/dev/trusty-ipc-dev0"
 SERVICE = b"com.android.trusty.kernelbootcp\0"
+TIPC_TIMEOUT_SEC = 15
 
-IMAGES = [
-    ("l_modem", 0x89600000, 20447232, "/usr/lib/firmware/sprd/l_modem.bin", "/usr/lib/firmware/sprd/l_modem.footer"),
-    ("l_ldsp",  0x8b680000, 11534336, "/usr/lib/firmware/sprd/l_ldsp.bin",  "/usr/lib/firmware/sprd/l_ldsp.footer"),
-    ("l_gdsp",  0x8ae85000, 4456448,  "/usr/lib/firmware/sprd/l_gdsp.bin",  "/usr/lib/firmware/sprd/l_gdsp.footer"),
-    ("pm_sys",  0x88040000, 2883584,  "/usr/lib/firmware/sprd/pm_sys.bin",  "/usr/lib/firmware/sprd/pm_sys.footer"),
-]
+# Default X6525 addresses verified from live l_modem_a MECP header (overridden dynamically below)
+DEFAULT_REGIONS = {
+    "l_modem": (0x8b000000, 20447232),
+    "l_ldsp":  (0x89aa8000, 11534336),
+    "l_gdsp":  (0x89620000, 4456448),
+    "pm_sys":  (0x88040000, 1048576),
+}
 
 
 def _on_alarm(signum, frame):
-    raise TimeoutError("TIPC operation timed out after 5s")
+    raise TimeoutError(f"TIPC operation timed out after {TIPC_TIMEOUT_SEC}s")
+
+
+def parse_mecp_regions(modem_fw="/usr/lib/firmware/sprd/l_modem.bin"):
+    regions = dict(DEFAULT_REGIONS)
+    if not os.path.exists(modem_fw):
+        return regions
+    try:
+        with open(modem_fw, "rb") as f:
+            hdr = f.read(1024)
+        if len(hdr) >= 416 + 8 * 48 and hdr[:4] == b"MECP":
+            name_map = {"modem": "l_modem", "ldsp": "l_ldsp", "gdsp": "l_gdsp"}
+            base_off = 16 + 4 * 48 + 4 + 200 + 4  # 416 (0x1a0)
+            for i in range(8):
+                off = base_off + i * 48
+                rname = hdr[off:off + 24].split(b"\x00", 1)[0].decode("ascii", errors="ignore")
+                base, size, _flags = struct.unpack_from("<QQQ", hdr, off + 24)
+                if rname in name_map and base and size:
+                    regions[name_map[rname]] = (base, size)
+    except OSError:
+        pass
+    return regions
 
 
 def build_entry(name, addr, default_len, fw_file, footer_file):
@@ -46,9 +69,18 @@ def build_entry(name, addr, default_len, fw_file, footer_file):
 
 
 def build_table():
+    regions = parse_mecp_regions()
+    order = [
+        ("l_modem", "/usr/lib/firmware/sprd/l_modem.bin", "/usr/lib/firmware/sprd/l_modem.footer"),
+        ("l_ldsp",  "/usr/lib/firmware/sprd/l_ldsp.bin",  "/usr/lib/firmware/sprd/l_ldsp.footer"),
+        ("l_gdsp",  "/usr/lib/firmware/sprd/l_gdsp.bin",  "/usr/lib/firmware/sprd/l_gdsp.footer"),
+        ("pm_sys",  "/usr/lib/firmware/sprd/pm_sys.bin",  "/usr/lib/firmware/sprd/pm_sys.footer"),
+    ]
     table = bytearray()
-    for img in IMAGES:
-        table.extend(build_entry(*img))
+    for name, fw_file, footer_file in order:
+        addr, default_len = regions[name]
+        print(f"x6525-trusty-bootcp: entry {name:8s} addr=0x{addr:08x} len={default_len}", flush=True)
+        table.extend(build_entry(name, addr, default_len, fw_file, footer_file))
     trailer = struct.pack("<IIII", 0x1f, 0, 0, 0)
     table.extend(trailer)
     return bytes(table)
@@ -65,7 +97,7 @@ def send_kbc_cmd(cmd):
         return 1
 
     signal.signal(signal.SIGALRM, _on_alarm)
-    signal.alarm(5)
+    signal.alarm(TIPC_TIMEOUT_SEC)
 
     fd = None
     try:
@@ -87,8 +119,8 @@ def send_kbc_cmd(cmd):
             print(f"x6525-trusty-bootcp: partial write {written}/{len(payload)}", file=sys.stderr, flush=True)
             return 1
 
-        print("x6525-trusty-bootcp: waiting for reply (5s max)...", flush=True)
-        rlist, _, _ = select.select([fd], [], [], 5.0)
+        print(f"x6525-trusty-bootcp: waiting for reply ({TIPC_TIMEOUT_SEC}s max)...", flush=True)
+        rlist, _, _ = select.select([fd], [], [], float(TIPC_TIMEOUT_SEC))
         if not rlist:
             print("x6525-trusty-bootcp: timed out waiting for reply", file=sys.stderr, flush=True)
             return 1

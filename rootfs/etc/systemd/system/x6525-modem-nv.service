@@ -4,7 +4,7 @@ After=local-fs.target x6525-pmsys.service
 
 [Service]
 Type=oneshot
-TimeoutStartSec=15
+TimeoutStartSec=30
 ExecStart=/usr/bin/x6525-modem-nv
 ExecStart=-/usr/bin/modprobe trusty-ipc
 ExecStart=-/usr/bin/modprobe trusty
