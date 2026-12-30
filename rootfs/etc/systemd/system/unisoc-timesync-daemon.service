@@ -1,0 +1,12 @@
+[Unit]
+Description=Unisoc modem timesync daemon (/dev/wwan0sprdtime0)
+After=local-fs.target x6525-modem-nv.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/unisoc-timesync-daemon /dev/wwan0sprdtime0
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

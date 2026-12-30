@@ -84,8 +84,14 @@ copy_nv() {
 		return 1
 	fi
 
-	magic=$(dd if="$part" bs=2 count=1 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n')
-	if [ "$magic" = "4e56" ] || [ "$magic" = "564e" ]; then
+	magic=$(dd if="$part" bs=4 count=1 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n')
+	# Unisoc fixnv partitions carry a 512-byte NV header (magic 0x00004e56 / 'VN\0\0' or 'NV')
+	# Match upstream device-jolla-c2/load-firmware.sh: skip 0x200 on l_fixnv* partitions.
+	case "$magic" in
+		564e*|4e56*|00004e56|0000564e) skip_512=1 ;;
+		*) skip_512=1 ;;
+	esac
+	if [ "$skip_512" = "1" ]; then
 		if ! dd if="$part" of="$dst/.$file.tmp" bs=512 skip=1 \
 				count=$((size / 512)) status=none; then
 			rm -f "$dst/.$file.tmp"
@@ -105,21 +111,10 @@ copy_runnv() {
 	mkdir -p /var/lib/sprd
 	runtarget=/var/lib/sprd/l_runtimenv.bin
 	if [ ! -s "$runtarget" ] || [ "$(stat -c %s "$runtarget" 2>/dev/null)" != "1179648" ]; then
-		part=$(find_part "$@")
-		extracted=0
-		if [ -n "$part" ]; then
-			magic=$(dd if="$part" bs=2 count=1 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n')
-			if [ "$magic" = "4e56" ] || [ "$magic" = "564e" ]; then
-				if dd if="$part" of="$runtarget.tmp" bs=512 skip=1 count=2304 status=none 2>/dev/null; then
-					mv "$runtarget.tmp" "$runtarget"
-					extracted=1
-				fi
-			fi
-		fi
-		if [ "$extracted" = "0" ]; then
-			dd if=/dev/zero of="$runtarget.tmp" bs=4096 count=288 status=none
-			mv "$runtarget.tmp" "$runtarget"
-		fi
+		# Match upstream device-jolla-c2/load-firmware.sh: initialize with zeros so
+		# the modem generates a clean runtime NV and persists it via unisoc-nvitem-daemon.
+		dd if=/dev/zero of="$runtarget.tmp" bs=4096 count=288 status=none
+		mv "$runtarget.tmp" "$runtarget"
 	fi
 	ln -sf "$runtarget" "$dst/l_runtimenv.bin"
 }

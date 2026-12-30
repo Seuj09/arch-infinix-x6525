@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Unisoc X6525 LTE WWAN AT control & RAWIP bearer helper.
+
+Usage:
+  sudo x6525-wwan-connect [--sim 1|2] status
+  sudo x6525-wwan-connect [--sim 1|2] up [apn] [cid]
+  sudo x6525-wwan-connect [--sim 1|2] down [cid]
+"""
+import os
+import re
+import select
+import subprocess
+import sys
+import termios
+import time
+
+
+def find_at_port(sim=1, prefer_secondary=True):
+    if sim == 2:
+        candidates = ["/dev/wwan0at3", "/dev/wwan0at4", "/dev/wwan0at5"]
+    else:
+        candidates = (
+            ["/dev/wwan0at1", "/dev/wwan0at0", "/dev/wwan0at2"]
+            if prefer_secondary
+            else ["/dev/wwan0at0", "/dev/wwan0at1", "/dev/wwan0at2"]
+        )
+    for p in candidates:
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def iface_for(sim, cid):
+    # Unisoc seth_lte mapping: SIM 1 CID 1..8 -> seth_lte0..7, SIM 2 -> seth_lte8..13.
+    # Resolve dynamically via /sys/class/net/*/device/name because rpmsg_wwan_net
+    # probe order can assign wwanN asynchronously across boots.
+    target = f"seth_lte{(8 if sim == 2 else 0) + max(0, cid - 1)}"
+    net_dir = "/sys/class/net"
+    if os.path.isdir(net_dir):
+        for name in sorted(os.listdir(net_dir)):
+            rp_name_path = os.path.join(net_dir, name, "device", "name")
+            try:
+                with open(rp_name_path, "r", encoding="ascii") as f:
+                    if f.read().strip() == target:
+                        return name
+            except OSError:
+                continue
+    idx = (8 if sim == 2 else 0) + max(0, cid - 1)
+    return f"wwan{idx}"
+
+
+def open_at(port):
+    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        attrs = termios.tcgetattr(fd)
+        attrs[0] = 0
+        attrs[1] = 0
+        attrs[3] = 0
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    except termios.error:
+        pass
+    while select.select([fd], [], [], 0.05)[0]:
+        try:
+            if not os.read(fd, 4096):
+                break
+        except OSError:
+            break
+    return fd
+
+
+def at_cmd(fd, cmd, timeout=4.0):
+    os.write(fd, (cmd + "\r").encode("ascii"))
+    buf = bytearray()
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        rem = max(0.05, deadline - time.monotonic())
+        rlist, _, _ = select.select([fd], [], [], min(0.2, rem))
+        if not rlist:
+            continue
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            continue
+        if not chunk:
+            break
+        buf.extend(chunk)
+        text = buf.decode("ascii", errors="replace")
+        for line in text.splitlines():
+            s = line.strip()
+            if (
+                s in ("OK", "ERROR", "CONNECT")
+                or s.startswith("+CME ERROR")
+                or s.startswith("+CMS ERROR")
+            ):
+                return text
+    return buf.decode("ascii", errors="replace")
+
+
+def parse_cgcontrdp(text):
+    # Handles both quoted and Unisoc unquoted CSV formats:
+    # +CGCONTRDP: 2,6,internet.dito.ph...,100.64.212.232.255.0.0.0,,131.226.72.22,131.226.73.22,...
+    for line in text.splitlines():
+        if "+CGCONTRDP:" in line:
+            body = line.split(":", 1)[1].strip()
+            fields = [f.strip().strip('"') for f in body.split(",")]
+            # fields: [0]=cid, [1]=bearer_id, [2]=apn, [3]=ip(.mask), [4]=gw, [5]=dns1, [6]=dns2
+            ip = None
+            gw = None
+            dns = []
+            for idx, raw in enumerate(fields[3:7]):
+                val = raw
+                parts = val.split(".")
+                if len(parts) == 8:
+                    val = ".".join(parts[:4])
+                if re.match(r"^\d+\.\d+\.\d+\.\d+$", val) and val != "0.0.0.0":
+                    if idx == 0:
+                        ip = val
+                    elif idx == 1:
+                        gw = val
+                    else:
+                        dns.append(val)
+            return ip, gw, dns
+    return None, None, []
+
+
+def parse_cgpaddr(text):
+    for line in text.splitlines():
+        if "+CGPADDR:" in line:
+            for m in re.finditer(r"(\d+\.\d+\.\d+\.\d+)", line):
+                if m.group(1) != "0.0.0.0":
+                    return m.group(1)
+    return None
+
+
+def parse_cgpaddr_v6(text):
+    # Matches standard IPv6 or Unisoc 16-octet dotted IPv6
+    for line in text.splitlines():
+        if "+CGPADDR:" in line:
+            m = re.search(r"([0-9a-fA-F:]+:[0-9a-fA-F:]+)", line)
+            if m and m.group(1) != "::":
+                return m.group(1)
+    return None
+
+
+def run_cmd(args, check=False):
+    print(f"+ {' '.join(args)}")
+    return subprocess.run(args, check=check)
+
+
+def cmd_status(port):
+    print(f"Using AT port: {port}")
+    fd = open_at(port)
+    try:
+        for c in [
+            "AT",
+            "ATE0",
+            "AT+CIMI",
+            "AT+CFUN?",
+            "AT+CPIN?",
+            "AT+CSQ",
+            "AT+COPS?",
+            "AT+CEREG?",
+            "AT+CGDCONT?",
+            "AT+CGACT?",
+            "AT+CGPADDR",
+            "AT+CGCONTRDP",
+        ]:
+            out = at_cmd(fd, c, timeout=3.0).strip()
+            print(f">>> {c}\n{out}")
+    finally:
+        os.close(fd)
+
+
+def try_activate_cid(fd, cid, apn, pdp_type="IP"):
+    print(f"--- Trying CID {cid} ({pdp_type}, apn={apn or '(default)'}) ---")
+    if apn:
+        r = at_cmd(fd, f'AT+CGDCONT={cid},"{pdp_type}","{apn}"', timeout=5.0)
+        print(f"AT+CGDCONT={cid}: {r.strip()}")
+        if "ERROR" in r and cid == 1:
+            # Deactivate default CID 1 before redefining APN
+            print("AT+CGACT=0,1:", at_cmd(fd, "AT+CGACT=0,1", timeout=8.0).strip())
+            r = at_cmd(fd, f'AT+CGDCONT={cid},"{pdp_type}","{apn}"', timeout=5.0)
+            print(f"AT+CGDCONT={cid} (retry): {r.strip()}")
+
+    r_act = at_cmd(fd, f"AT+CGACT=1,{cid}", timeout=15.0)
+    print(f"AT+CGACT=1,{cid}: {r_act.strip()}")
+
+    # Unisoc seth/wwan RAWIP bind (ignore error if modem auto-binds on CGACT)
+    r_data = at_cmd(fd, f'AT+CGDATA="M-RAW_IP",{cid}', timeout=8.0)
+    print(f"AT+CGDATA: {r_data.strip()}")
+
+    rdp = at_cmd(fd, f"AT+CGCONTRDP={cid}", timeout=5.0)
+    print(f"AT+CGCONTRDP={cid}:\n{rdp.strip()}")
+    ip, gw, dns = parse_cgcontrdp(rdp)
+
+    paddr = at_cmd(fd, f"AT+CGPADDR={cid}", timeout=5.0)
+    print(f"AT+CGPADDR={cid}:\n{paddr.strip()}")
+    if not ip:
+        ip = parse_cgpaddr(paddr)
+    ip6 = parse_cgpaddr_v6(paddr) or parse_cgpaddr_v6(rdp)
+    return ip, ip6, gw, dns
+
+
+def cmd_up(port, sim=1, apn=None, cid=None):
+    print(f"Using AT port: {port}, sim: {sim}, apn: {apn or '(default)'}")
+    fd = open_at(port)
+    ip = ip6 = gw = None
+    dns = []
+    chosen_cid = cid if cid is not None else 1
+    try:
+        at_cmd(fd, "ATE0")
+        print("AT+CGDCONT? (before):\n" + at_cmd(fd, "AT+CGDCONT?", timeout=4.0).strip())
+
+        cids_to_try = [cid] if cid is not None else [2, 1]
+        for try_cid in cids_to_try:
+            for pdp_type in ("IP", "IPV4V6"):
+                ip, ip6, gw, dns = try_activate_cid(fd, try_cid, apn, pdp_type=pdp_type)
+                if ip or ip6:
+                    chosen_cid = try_cid
+                    break
+            if ip or ip6:
+                break
+    finally:
+        os.close(fd)
+
+    if not ip and not ip6:
+        print(
+            "ERROR: No IPv4/IPv6 address assigned by network (check APN/SIM registration).",
+            file=sys.stderr,
+        )
+        return 1
+
+    iface = iface_for(sim, chosen_cid)
+    print(f"Assigned iface={iface} (CID {chosen_cid}) IPv4={ip} IPv6={ip6} GW={gw or 'direct'} DNS={dns or ['1.1.1.1', '8.8.8.8']}")
+    run_cmd(["ip", "link", "set", iface, "up"], check=True)
+    run_cmd(["ip", "addr", "flush", "dev", iface])
+    if ip:
+        run_cmd(["ip", "addr", "add", f"{ip}/32", "dev", iface], check=True)
+        run_cmd(["ip", "route", "replace", "default", "dev", iface, "metric", "700"], check=True)
+    if ip6:
+        run_cmd(["ip", "-6", "addr", "add", f"{ip6}/128", "dev", iface])
+        run_cmd(["ip", "-6", "route", "replace", "default", "dev", iface, "metric", "700"])
+
+    dns_list = dns if dns else ["1.1.1.1", "8.8.8.8"]
+    if subprocess.run(["which", "resolvectl"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+        run_cmd(["resolvectl", "dns", iface] + dns_list)
+        run_cmd(["resolvectl", "domain", iface, "~."])
+    print(f"WWAN UP on {iface} (IPv4={ip}, IPv6={ip6})!")
+    return 0
+
+
+def cmd_down(port, sim=1, cid=1):
+    iface = iface_for(sim, cid)
+    fd = open_at(port)
+    try:
+        print(at_cmd(fd, f"AT+CGACT=0,{cid}", timeout=5.0))
+    finally:
+        os.close(fd)
+    run_cmd(["ip", "addr", "flush", "dev", iface])
+    run_cmd(["ip", "link", "set", iface, "down"])
+    print(f"WWAN DOWN on {iface}")
+    return 0
+
+
+def main():
+    if os.geteuid() != 0:
+        print("Run as root: sudo x6525-wwan-connect [--sim 1|2] [status|up [apn] [cid]|down [cid]]", file=sys.stderr)
+        sys.exit(1)
+
+    args = sys.argv[1:]
+    sim = 1
+    if len(args) >= 2 and args[0] == "--sim":
+        sim = int(args[1])
+        args = args[2:]
+
+    action = args[0] if args else "status"
+    port = find_at_port(sim=sim, prefer_secondary=True)
+    if not port:
+        print(f"ERROR: No /dev/wwan0at* device found for SIM {sim}.", file=sys.stderr)
+        sys.exit(1)
+
+    if action == "status":
+        cmd_status(port)
+        sys.exit(0)
+    elif action == "up":
+        apn = args[1] if len(args) > 1 else None
+        cid = int(args[2]) if len(args) > 2 else None
+        sys.exit(cmd_up(port, sim=sim, apn=apn, cid=cid))
+    elif action == "down":
+        cid = int(args[1]) if len(args) > 1 else 1
+        sys.exit(cmd_down(port, sim=sim, cid=cid))
+    else:
+        print("Usage: sudo x6525-wwan-connect [--sim 1|2] [status|up [apn] [cid]|down [cid]]", file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

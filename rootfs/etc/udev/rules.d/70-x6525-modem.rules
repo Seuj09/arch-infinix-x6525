@@ -1,9 +1,11 @@
 # Unisoc X6525 ModemManager rules for rpmsg_wwan_ctrl + rpmsg_wwan_net
-# Group all WWAN control ports (wwan0at*) and RAWIP data netdevs (wwan0..7)
-# under one physical device UID so ModemManager binds AT + WWAN together.
+# Group all WWAN ports under one UID so ModemManager does not spawn a second
+# bogus modem from wwan0sprd* control ports. Expose wwan0at0 as primary AT and
+# wwan0..7 (seth_lte0..7, SIM 1) to ModemManager; ignore wwan0at1..5 so MM does
+# not probe 6 AT ports concurrently and keeps wwan0at1 (SIM 1) / wwan0at3 (SIM 2)
+# available for diagnostics and dual-SIM control.
 SUBSYSTEM=="wwan", KERNEL=="wwan*at0", ENV{ID_MM_DEVICE_PROCESS}="1", ENV{ID_MM_PHYSDEV_UID}="x6525-modem", ENV{ID_MM_PORT_TYPE_AT_PRIMARY}="1"
-SUBSYSTEM=="wwan", KERNEL=="wwan*at*", ENV{ID_MM_DEVICE_PROCESS}="1", ENV{ID_MM_PHYSDEV_UID}="x6525-modem"
-SUBSYSTEM=="wwan", KERNEL=="wwan*sprd*", ENV{ID_MM_PORT_IGNORE}="1"
-SUBSYSTEM=="net", KERNEL=="wwan*", ENV{ID_MM_DEVICE_PROCESS}="1", ENV{ID_MM_PHYSDEV_UID}="x6525-modem"
-SUBSYSTEM=="net", KERNEL=="seth_lte*", ENV{ID_MM_DEVICE_PROCESS}="1", ENV{ID_MM_PHYSDEV_UID}="x6525-modem"
-SUBSYSTEM=="tty", KERNEL=="ttyRPMSG*|spipe_lte*", ENV{ID_MM_DEVICE_PROCESS}="1", ENV{ID_MM_PHYSDEV_UID}="x6525-modem"
+SUBSYSTEM=="wwan", KERNEL=="wwan*at[1-9]*", ENV{ID_MM_PHYSDEV_UID}="x6525-modem", ENV{ID_MM_PORT_IGNORE}="1"
+SUBSYSTEM=="wwan", KERNEL=="wwan*sprd*", ENV{ID_MM_PHYSDEV_UID}="x6525-modem", ENV{ID_MM_PORT_IGNORE}="1"
+SUBSYSTEM=="net", KERNEL=="wwan[0-7]", ENV{ID_MM_DEVICE_PROCESS}="1", ENV{ID_MM_PHYSDEV_UID}="x6525-modem"
+SUBSYSTEM=="net", KERNEL=="wwan[8-9]|wwan1[0-9]", ENV{ID_MM_PHYSDEV_UID}="x6525-modem", ENV{ID_MM_PORT_IGNORE}="1"

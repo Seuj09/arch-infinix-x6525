@@ -5,6 +5,9 @@ if [ -e /dev/dri/x6525-primary ]; then
     echo "x6525-start-plasma: KWIN_DRM_DEVICES=$KWIN_DRM_DEVICES" >&2
 fi
 export XDG_SESSION_TYPE=wayland
-export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
 export GSK_RENDERER=ngl
-exec /usr/bin/startplasmamobile
+if [ -e /etc/x6525-use-mobile ] && [ -x /usr/bin/startplasmamobile ]; then
+    export QT_WAYLAND_DISABLE_WINDOWDECORATION=1
+    exec /usr/bin/startplasmamobile
+fi
+exec /usr/bin/startplasma-wayland

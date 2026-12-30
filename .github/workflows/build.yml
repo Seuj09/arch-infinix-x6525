@@ -74,9 +74,13 @@ jobs:
                    stage/rootfs/usr/local/sbin/x6525-zram.sh \
                    stage/rootfs/usr/local/libexec/x6525-wait-drm \
                    stage/rootfs/usr/local/bin/x6525-start-plasma \
+                   stage/rootfs/usr/local/bin/x6525-wwan-connect \
+                   stage/rootfs/usr/local/bin/reboot-android \
                    stage/rootfs/usr/bin/x6525-trusty-bootcp \
                    stage/rootfs/usr/bin/x6525-modem-nv \
                    stage/rootfs/usr/bin/x6525-pmsys-fw \
+                   stage/rootfs/usr/bin/unisoc-nvitem-daemon \
+                   stage/rootfs/usr/bin/unisoc-timesync-daemon \
                    stage/rootfs/etc/NetworkManager/dispatcher.d/90-x6525-disable-bgscan.sh
           for fw in firmware/*.tar.gz; do
             tar -xzf "$fw" -C stage/rootfs/usr/lib/firmware/

@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Unisoc modem timesync daemon for /dev/wwan0sprdtime0.
+
+Implements the exact protocol from Affe Null's unisoc-timesync-daemon
+(BSD-3-Clause) answering CMD_GET_TIME (3) and CMD_GET_DATE (4) in UTC.
+"""
+import errno
+import os
+import struct
+import sys
+import time
+
+CMD_GET_TIME = 3
+CMD_GET_DATE = 4
+
+HDR_FMT = "<2I"  # cmd, len
+HDR_SIZE = struct.calcsize(HDR_FMT)  # 8
+
+
+def log(msg):
+    print(f"unisoc-timesync-daemon: {msg}", flush=True)
+
+
+def read_exact(fd, n):
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = os.read(fd, n - len(buf))
+        if not chunk:
+            return bytes(buf)
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def recv_loop(fd, debug=False):
+    while True:
+        raw = read_exact(fd, HDR_SIZE)
+        if len(raw) != HDR_SIZE:
+            log(f"incomplete header read ({len(raw)}/{HDR_SIZE}), exiting loop")
+            break
+
+        cmd, total_len = struct.unpack(HDR_FMT, raw)
+        if debug:
+            log(f"rx cmd=0x{cmd:08x} len={total_len}")
+
+        extra = total_len - HDR_SIZE
+        if extra < 0 or extra > 2048:
+            log(f"invalid message length: {total_len}")
+            break
+        if extra > 0:
+            payload = read_exact(fd, extra)
+            if len(payload) != extra:
+                log(f"incomplete payload read ({len(payload)}/{extra})")
+                break
+
+        utc = time.gmtime()
+        if cmd == CMD_GET_TIME:
+            rsp = struct.pack("<2I3B", cmd, 11, utc.tm_sec, utc.tm_min, utc.tm_hour)
+            os.write(fd, rsp)
+            log(f"replied GET_TIME -> {utc.tm_hour:02d}:{utc.tm_min:02d}:{utc.tm_sec:02d} UTC")
+        elif cmd == CMD_GET_DATE:
+            # C struct tm.tm_wday uses 0=Sunday..6=Saturday; Python uses 0=Monday..6=Sunday
+            c_wday = (utc.tm_wday + 1) % 7
+            rsp = struct.pack("<2I2B2H", cmd, 14, utc.tm_mday, utc.tm_mon, utc.tm_year, c_wday)
+            os.write(fd, rsp)
+            log(f"replied GET_DATE -> {utc.tm_year:04d}-{utc.tm_mon:02d}-{utc.tm_mday:02d} wday={c_wday}")
+        else:
+            log(f"ignoring unknown cmd=0x{cmd:08x}")
+
+
+def main():
+    args = sys.argv[1:]
+    debug = False
+    if args and args[0] == "--debug":
+        debug = True
+        args = args[1:]
+    dev = args[0] if args else "/dev/wwan0sprdtime0"
+
+    waited = False
+    while True:
+        try:
+            fd = os.open(dev, os.O_RDWR)
+            break
+        except OSError as e:
+            if e.errno in (errno.ENOENT, errno.ENXIO, errno.EAGAIN):
+                if not waited:
+                    log(f"waiting for {dev} to appear...")
+                    waited = True
+                time.sleep(1.0)
+                continue
+            log(f"failed to open {dev}: {e}")
+            return 2
+
+    log(f"opened {dev}, serving timesync requests")
+    try:
+        recv_loop(fd, debug=debug)
+    finally:
+        os.close(fd)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

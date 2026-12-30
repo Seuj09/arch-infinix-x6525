@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Unisoc NV item daemon for /dev/wwan0sprdnv0.
+
+Implements the exact RMNV (0x524d4e56) protocol from Affe Null's
+unisoc-nvitem-daemon (BSD-3-Clause) so the UMS9230 modem CP can
+persist runtime NV updates to /usr/lib/firmware/sprd/l_runtimenv.bin.
+"""
+import errno
+import os
+import struct
+import sys
+import time
+
+SPRD_NV_SECTOR_SIZE = 512
+SPRD_NV_MAGIC = 0x524D4E56  # 'RMNV'
+HDR_FMT = "<5I"  # magic, reserved, group, seq_no, len
+HDR_SIZE = struct.calcsize(HDR_FMT)  # 20
+REQ_BUF_SIZE = 1024
+REQ_SIZE = HDR_SIZE + REQ_BUF_SIZE  # 1044
+CMD_FMT = "<5I"  # type, seq_no, part_id, offset, count
+CMD_SIZE = struct.calcsize(CMD_FMT)  # 20
+
+SPRD_NV_OPEN = 0
+SPRD_NV_DATA = 1
+SPRD_NV_CLOSE = 2
+
+PARTITION_FILE_TABLE = {
+    2: "/usr/lib/firmware/sprd/l_runtimenv.bin",
+}
+
+
+def log(msg):
+    print(f"unisoc-nvitem-daemon: {msg}", flush=True)
+
+
+def read_exact(fd, n):
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = os.read(fd, n - len(buf))
+        if not chunk:
+            return bytes(buf)
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+class CmdHandler:
+    def __init__(self, debug=False):
+        self.debug = debug
+        self.state = "CMD"
+        self.opened_part = None
+        self.out_fd = -1
+        self.cmd_buf = bytearray()
+        self.data_buf = bytearray()
+        self.cmd = None  # (type, seq_no, part_id, offset, count)
+
+    def close_out_fd(self):
+        if self.out_fd >= 0:
+            try:
+                os.fsync(self.out_fd)
+            except OSError:
+                pass
+            try:
+                os.close(self.out_fd)
+            except OSError:
+                pass
+            self.out_fd = -1
+
+    def new_frame(self):
+        if self.state != "CMD" or len(self.cmd_buf) != 0:
+            log("warning: unterminated frame")
+            self.state = "CMD"
+            self.cmd_buf.clear()
+            self.data_buf.clear()
+        if self.opened_part is not None:
+            log(f"warning: partition {self.opened_part} was not closed")
+            self.close_out_fd()
+            self.opened_part = None
+
+    def handle_cmd(self):
+        ctype, cseq, part_id, offset, count = struct.unpack(CMD_FMT, self.cmd_buf)
+        self.cmd = (ctype, cseq, part_id, offset, count)
+        self.cmd_buf.clear()
+        log(f"[{cseq}] cmd={ctype} part={part_id} off={offset} cnt={count}")
+
+        if ctype == SPRD_NV_OPEN:
+            if self.opened_part is not None:
+                log(f"warning: opening part {part_id} while {self.opened_part} open")
+                self.close_out_fd()
+            self.opened_part = part_id
+            path = PARTITION_FILE_TABLE.get(part_id)
+            if path:
+                try:
+                    os.makedirs(os.path.dirname(os.path.realpath(path)), exist_ok=True)
+                    self.out_fd = os.open(path, os.O_CREAT | os.O_WRONLY, 0o644)
+                except OSError as e:
+                    log(f"error: failed to open {path} for part {part_id}: {e}")
+                    self.out_fd = -1
+            else:
+                log(f"warning: unknown partition id {part_id}")
+        elif ctype == SPRD_NV_DATA:
+            if self.opened_part != part_id:
+                log(f"warning: write to unopened part {part_id}")
+            self.data_buf.clear()
+            self.state = "DATA"
+        elif ctype == SPRD_NV_CLOSE:
+            if self.opened_part != part_id:
+                log(f"warning: close of unopened part {part_id}")
+            self.close_out_fd()
+            self.opened_part = None
+        else:
+            log(f"warning: unknown cmd type {ctype}")
+
+    def complete_write(self):
+        _, _, part_id, offset, count = self.cmd
+        write_offset = SPRD_NV_SECTOR_SIZE * offset
+        write_len = SPRD_NV_SECTOR_SIZE * count
+        log(f"disk write: {count} sectors ({write_len} B) part={part_id} @ sector {offset}")
+        if self.out_fd >= 0:
+            try:
+                os.lseek(self.out_fd, write_offset, os.SEEK_SET)
+                written = os.write(self.out_fd, self.data_buf[:write_len])
+                if written != write_len:
+                    log(f"warning: incomplete write {written}/{write_len}")
+            except OSError as e:
+                log(f"error: write failed: {e}")
+        self.data_buf.clear()
+        self.state = "CMD"
+
+    def append_to_frame(self, payload):
+        mv = memoryview(payload)
+        pos = 0
+        total = len(mv)
+        while pos < total:
+            if self.state == "CMD":
+                need = CMD_SIZE - len(self.cmd_buf)
+                take = min(need, total - pos)
+                self.cmd_buf.extend(mv[pos : pos + take])
+                pos += take
+                if len(self.cmd_buf) == CMD_SIZE:
+                    self.handle_cmd()
+            if self.state == "DATA" and pos < total:
+                target = SPRD_NV_SECTOR_SIZE * self.cmd[4]
+                need = target - len(self.data_buf)
+                take = min(need, total - pos)
+                self.data_buf.extend(mv[pos : pos + take])
+                pos += take
+                if len(self.data_buf) == target:
+                    self.complete_write()
+
+
+def recv_loop(fd, debug=False):
+    handler = CmdHandler(debug=debug)
+    last_group = None
+    expected_seq = 0
+
+    try:
+        while True:
+            raw = read_exact(fd, REQ_SIZE)
+            if len(raw) != REQ_SIZE:
+                log(f"incomplete read ({len(raw)}/{REQ_SIZE}), exiting loop")
+                break
+
+            magic, reserved, group, seq_no, dlen = struct.unpack_from(HDR_FMT, raw, 0)
+            if magic != SPRD_NV_MAGIC:
+                log(f"invalid magic: 0x{magic:08x}")
+                break
+            if dlen > REQ_BUF_SIZE:
+                log(f"invalid payload length: {dlen}")
+                break
+
+            if debug:
+                log(f"rx group={group} seq={seq_no} len={dlen}")
+
+            if group != last_group:
+                handler.new_frame()
+                last_group = group
+                expected_seq = 0
+
+            if seq_no == expected_seq:
+                handler.append_to_frame(raw[HDR_SIZE : HDR_SIZE + dlen])
+                expected_seq += 1
+                code = 1
+            else:
+                log(f"frame out of order [group {group}]: expected {expected_seq}, got {seq_no}")
+                code = 0
+
+            rsp = struct.pack(HDR_FMT + "B", magic, reserved, group, seq_no, 1, code)
+            written = os.write(fd, rsp)
+            if written != len(rsp):
+                log(f"incomplete response write ({written}/{len(rsp)})")
+    finally:
+        handler.close_out_fd()
+
+
+def main():
+    args = sys.argv[1:]
+    debug = False
+    if args and args[0] == "--debug":
+        debug = True
+        args = args[1:]
+    dev = args[0] if args else "/dev/wwan0sprdnv0"
+
+    waited = False
+    while True:
+        try:
+            fd = os.open(dev, os.O_RDWR)
+            break
+        except OSError as e:
+            if e.errno in (errno.ENOENT, errno.ENXIO, errno.EAGAIN):
+                if not waited:
+                    log(f"waiting for {dev} to appear...")
+                    waited = True
+                time.sleep(1.0)
+                continue
+            log(f"failed to open {dev}: {e}")
+            return 2
+
+    log(f"opened {dev}, serving NV requests")
+    try:
+        recv_loop(fd, debug=debug)
+    finally:
+        os.close(fd)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
