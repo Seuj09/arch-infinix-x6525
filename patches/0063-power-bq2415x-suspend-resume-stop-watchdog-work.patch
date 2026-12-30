@@ -1,0 +1,67 @@
+From 9b6f0c2e41d9a7b8e110c84a2d5e7f3a12046525 Mon Sep 17 00:00:00 2001
+From: Seuj09 <jeus110310@gmail.com>
+Date: Wed, 30 Dec 2026 23:28:00 +0000
+Subject: [PATCH] power: bq2415x: disable timer delayed work across suspend/resume
+
+bq2415x_timer_work() runs every 10 seconds to reset the charger watchdog
+timer over I2C, but bq2415x_driver lacked PM sleep callbacks. During
+system suspend (s2idle/mem), bq2415x_timer_work() could fire after the
+parent I2C controller suspended, triggering:
+
+  i2c i2c-3: Transfer while suspended
+  bq2415x-charger 3-006a: Resetting timer failed
+
+Add DEFINE_SIMPLE_DEV_PM_OPS() using disable_delayed_work_sync() in
+suspend (also blocking bq2415x_notifier_call() from re-arming the work
+while suspended) and enable_delayed_work() + immediate refresh on resume.
+---
+ drivers/power/supply/bq2415x_charger.c | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/drivers/power/supply/bq2415x_charger.c b/drivers/power/supply/bq2415x_charger.c
+index 11ed41a1f..c2e8a491d 100644
+--- a/drivers/power/supply/bq2415x_charger.c
++++ b/drivers/power/supply/bq2415x_charger.c
+@@ -26,6 +26,7 @@
+ #include <linux/power_supply.h>
+ #include <linux/idr.h>
+ #include <linux/i2c.h>
++#include <linux/pm.h>
+ #include <linux/slab.h>
+ #include <linux/acpi.h>
+ #include <linux/of.h>
+@@ -1794,10 +1795,32 @@ static const struct of_device_id bq2415x_of_match_table[] = {
+ MODULE_DEVICE_TABLE(of, bq2415x_of_match_table);
+ #endif
+ 
++static int bq2415x_suspend(struct device *dev)
++{
++	struct bq2415x_device *bq = dev_get_drvdata(dev);
++
++	disable_delayed_work_sync(&bq->work);
++	return 0;
++}
++
++static int bq2415x_resume(struct device *dev)
++{
++	struct bq2415x_device *bq = dev_get_drvdata(dev);
++
++	enable_delayed_work(&bq->work);
++	if (bq->autotimer || bq->automode > 0)
++		schedule_delayed_work(&bq->work, 0);
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(bq2415x_pm_ops, bq2415x_suspend,
++				bq2415x_resume);
++
+ static struct i2c_driver bq2415x_driver = {
+ 	.driver = {
+ 		.name = "bq2415x-charger",
+ 		.of_match_table = of_match_ptr(bq2415x_of_match_table),
+ 		.acpi_match_table = ACPI_PTR(bq2415x_i2c_acpi_match),
++		.pm = pm_sleep_ptr(&bq2415x_pm_ops),
+ 	},
+ 	.probe = bq2415x_probe,
+-- 
+2.43.0
