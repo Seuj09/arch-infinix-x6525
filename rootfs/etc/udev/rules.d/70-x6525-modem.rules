@@ -1,7 +1,9 @@
-SUBSYSTEM=="tty", KERNEL=="spipe_lte0", ENV{ID_MM_DEVICE_PROCESS}="1", ENV{ID_MM_PHYSDEV_UID}="x6525-modem"
-SUBSYSTEM=="net", KERNEL=="seth_lte0", ENV{ID_MM_DEVICE_PROCESS}="1", ENV{ID_MM_PHYSDEV_UID}="x6525-modem"
-SUBSYSTEM=="net", KERNEL=="seth_lte1", ENV{ID_MM_DEVICE_PROCESS}="1", ENV{ID_MM_PHYSDEV_UID}="x6525-modem"
-SUBSYSTEM=="net", KERNEL=="seth_lte2", ENV{ID_MM_DEVICE_PROCESS}="1", ENV{ID_MM_PHYSDEV_UID}="x6525-modem"
-SUBSYSTEM=="net", KERNEL=="seth_lte3", ENV{ID_MM_DEVICE_PROCESS}="1", ENV{ID_MM_PHYSDEV_UID}="x6525-modem"
-SUBSYSTEM=="wwan", ENV{ID_MM_DEVICE_PROCESS}="1", ENV{ID_MM_PHYSDEV_UID}="x6525-modem"
+# Unisoc X6525 ModemManager rules for rpmsg_wwan_ctrl + rpmsg_wwan_net
+# Group all WWAN control ports (wwan0at*) and RAWIP data netdevs (wwan0..7)
+# under one physical device UID so ModemManager binds AT + WWAN together.
+SUBSYSTEM=="wwan", KERNEL=="wwan*at0", ENV{ID_MM_DEVICE_PROCESS}="1", ENV{ID_MM_PHYSDEV_UID}="x6525-modem", ENV{ID_MM_PORT_TYPE_AT_PRIMARY}="1"
+SUBSYSTEM=="wwan", KERNEL=="wwan*at*", ENV{ID_MM_DEVICE_PROCESS}="1", ENV{ID_MM_PHYSDEV_UID}="x6525-modem"
+SUBSYSTEM=="wwan", KERNEL=="wwan*sprd*", ENV{ID_MM_PORT_IGNORE}="1"
+SUBSYSTEM=="net", KERNEL=="wwan*", ENV{ID_MM_DEVICE_PROCESS}="1", ENV{ID_MM_PHYSDEV_UID}="x6525-modem"
+SUBSYSTEM=="net", KERNEL=="seth_lte*", ENV{ID_MM_DEVICE_PROCESS}="1", ENV{ID_MM_PHYSDEV_UID}="x6525-modem"
 SUBSYSTEM=="tty", KERNEL=="ttyRPMSG*|spipe_lte*", ENV{ID_MM_DEVICE_PROCESS}="1", ENV{ID_MM_PHYSDEV_UID}="x6525-modem"

@@ -1,0 +1,103 @@
+From 19fe7569701ef5af1c8edc0bc188d96c1e3a605e Mon Sep 17 00:00:00 2001
+From: Seuj09 <jeus110310@gmail.com>
+Date: Wed, 30 Dec 2026 03:03:30 +0000
+Subject: [PATCH] arm64: dts: sprd: x6525: fix modem sipc-mem, rfhw.id, and
+ rpmsg_wwan_net skb leak
+
+1. Match live Infinix X6525 l_modem_a MECP header (sipc-mem = 0x87800000,
+   size 8 MiB) instead of ums9230.dtsi's 0x8e000000 so the modem CP does
+   not write SIPC rings into unreserved Linux RAM.
+2. Match live X6525 /proc/cmdline rfhw.id=32816 (was 41008).
+3. Fix sk_buff leak in drivers/net/wwan/rpmsg_wwan_net.c on TX completion
+   and RX protocol drop, and update RX/TX netdev stats.
+---
+ .../boot/dts/sprd/ums9230-infinix-x6525.dts   | 23 ++++++++++++++++---
+ drivers/net/wwan/rpmsg_wwan_net.c             | 11 ++++++++-
+ 2 files changed, 30 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/sprd/ums9230-infinix-x6525.dts b/arch/arm64/boot/dts/sprd/ums9230-infinix-x6525.dts
+index 6fd8f28..b136ce6 100644
+--- a/arch/arm64/boot/dts/sprd/ums9230-infinix-x6525.dts
++++ b/arch/arm64/boot/dts/sprd/ums9230-infinix-x6525.dts
+@@ -79,6 +79,19 @@
+ 	};
+ 
+ 	reserved-memory {
++		/delete-node/ smem@8e000000;
++
++		/*
++		 * X6525 stock l_modem_a MECP header places sipc-mem (smem) at
++		 * 0x87800000 (8 MiB), fitting between gnss-sync@877ffc00 and
++		 * sipc_pmsys_region@88000000, rather than ums9230.dtsi's 0x8e000000.
++		 */
++		sipc_modem_x6525: smem@87800000 {
++			compatible = "shared-dma-pool";
++			reg = <0x0 0x87800000 0x0 0x800000>;
++			no-map;
++		};
++
+ 		framebuffer_region: framebuffer-region@9e000000 {
+ 			compatible = "framebuffer";
+ 			/* base confirmed: the bootloader passes lcd_base=9e000000 */
+@@ -981,12 +994,16 @@
+ 
+ &modem {
+ 	/*
+-	 * The modem part of the stock kernel command line, which the stock
+-	 * kernel copies to the modem's cpcmdline region.
++	 * The modem part of the stock kernel command line (verified from live
++	 * X6525 /proc/cmdline: rfboard.id=2 rfhw.id=32816 crystal=6).
+ 	 */
+-	sprd,cp-cmdline = "androidboot.mode=normal ltemode=lcsfb rfboard.id=2 rfhw.id=41008 crystal=6 32k.less=1 marlin.clktype=1 power.from.extern=0 androidboot.pmic.chipid=2730 cpcmdline=end";
++	sprd,cp-cmdline = "androidboot.mode=normal ltemode=lcsfb rfboard.id=2 rfhw.id=32816 crystal=6 32k.less=1 marlin.clktype=1 power.from.extern=0 androidboot.pmic.chipid=2730 cpcmdline=end";
+ 	sprd,syscon-pmu-apb = <&pmu_apb_regs>;
+ 	status = "okay";
++
++	sipc {
++		memory-region = <&sipc_modem_x6525>;
++	};
+ };
+ 
+ &modem_dai {
+diff --git a/drivers/net/wwan/rpmsg_wwan_net.c b/drivers/net/wwan/rpmsg_wwan_net.c
+index 1b18ca6..64b0bd7 100644
+--- a/drivers/net/wwan/rpmsg_wwan_net.c
++++ b/drivers/net/wwan/rpmsg_wwan_net.c
+@@ -34,9 +34,13 @@ static int rpmsg_wwan_net_callback(struct rpmsg_device *rpdev, void *buf,
+ 	default:
+ 		netdev_warn(ndev, "unexpected protocol, first byte %02x\n",
+ 			    skb->data[0]);
++		ndev->stats.rx_dropped++;
++		kfree_skb(skb);
+ 		return 0;
+ 	}
+ 
++	ndev->stats.rx_packets++;
++	ndev->stats.rx_bytes += len;
+ 	netif_rx(skb);
+ 
+ 	return 0;
+@@ -46,14 +50,19 @@ static netdev_tx_t rpmsg_wwan_net_start_xmit(struct sk_buff *skb,
+ 					     struct net_device *ndev)
+ {
+ 	struct rpmsg_wwan_net *rpwwan = netdev_priv(ndev);
++	unsigned int len = skb->len;
+ 	int ret;
+ 
+-	ret = rpmsg_trysend(rpwwan->ept, skb->data, skb->len);
++	ret = rpmsg_trysend(rpwwan->ept, skb->data, len);
+ 	if (ret) {
+ 		netdev_err(ndev, "rpmsg tx failed: %d\n", ret);
+ 		return NETDEV_TX_BUSY;
+ 	}
+ 
++	ndev->stats.tx_packets++;
++	ndev->stats.tx_bytes += len;
++	dev_consume_skb_any(skb);
++
+ 	return NETDEV_TX_OK;
+ }
+ 
+-- 
+2.34.1
+

@@ -1,13 +1,12 @@
 [Unit]
-Description=Extract X6525 pmsys image and load sprd_pmsys
+Description=Extract X6525 pmsys image (sprd_pmsys loaded after Trusty DDR unlock)
 After=local-fs.target
-Before=network-pre.target
+Before=x6525-modem-nv.service
 
 [Service]
 Type=oneshot
 TimeoutStartSec=20
 ExecStart=-/usr/bin/x6525-pmsys-fw
-ExecStart=-/usr/bin/modprobe sprd_pmsys
 RemainAfterExit=yes
 
 [Install]

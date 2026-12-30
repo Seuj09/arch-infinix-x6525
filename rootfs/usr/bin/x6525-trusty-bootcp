@@ -10,7 +10,8 @@ import time
 IOC_CONNECT = 0x40087280
 TIPC_DEV = "/dev/trusty-ipc-dev0"
 SERVICE = b"com.android.trusty.kernelbootcp\0"
-TIPC_TIMEOUT_SEC = 15
+POKE_SERVICE = b"nop.poke\0"
+TIPC_TIMEOUT_SEC = 25
 
 # Default X6525 addresses verified from live l_modem_a MECP header (overridden dynamically below)
 DEFAULT_REGIONS = {
@@ -21,8 +22,12 @@ DEFAULT_REGIONS = {
 }
 
 
+class _PokeInterrupt(Exception):
+    pass
+
+
 def _on_alarm(signum, frame):
-    raise TimeoutError(f"TIPC operation timed out after {TIPC_TIMEOUT_SEC}s")
+    raise _PokeInterrupt()
 
 
 def parse_mecp_regions(modem_fw="/usr/lib/firmware/sprd/l_modem.bin"):
@@ -86,6 +91,32 @@ def build_table():
     return bytes(table)
 
 
+def _poke_trusty_nop():
+    """Kick Trusty TX vring -> trusty_enqueue_nop() -> SMC_SC_NOP.
+
+    Mainline GICv3 cannot DT-map SGI 13 (IPI_TRUSTY_SMC), so Trusty needs
+    periodic SMC_SC_NOP entries to resume after sleep or preemption.
+    Interrupting dn_wait_for_reply() with a 50ms ITIMER_REAL avoids the
+    5000ms REPLY_TIMEOUT on a nonexistent service (raising _PokeInterrupt
+    breaks out of Python PEP 475 EINTR auto-retry).
+    """
+    pfd = None
+    try:
+        pfd = os.open(TIPC_DEV, os.O_RDWR)
+        signal.setitimer(signal.ITIMER_REAL, 0.05)
+        try:
+            fcntl.ioctl(pfd, IOC_CONNECT, POKE_SERVICE)
+        except (_PokeInterrupt, OSError):
+            pass
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0.0)
+    except OSError:
+        pass
+    finally:
+        if pfd is not None:
+            os.close(pfd)
+
+
 def send_kbc_cmd(cmd):
     for _ in range(30):
         if os.path.exists(TIPC_DEV):
@@ -97,7 +128,6 @@ def send_kbc_cmd(cmd):
         return 1
 
     signal.signal(signal.SIGALRM, _on_alarm)
-    signal.alarm(TIPC_TIMEOUT_SEC)
 
     fd = None
     try:
@@ -105,11 +135,18 @@ def send_kbc_cmd(cmd):
         fd = os.open(TIPC_DEV, os.O_RDWR)
 
         print(f"x6525-trusty-bootcp: connecting to {SERVICE[:-1].decode()}...", flush=True)
+        signal.setitimer(signal.ITIMER_REAL, 5.0)
         try:
-            fcntl.ioctl(fd, IOC_CONNECT, SERVICE)
-        except OSError as e1:
-            print(f"x6525-trusty-bootcp: ioctl 0x40087280 failed ({e1}), trying 0x40047280", file=sys.stderr, flush=True)
-            fcntl.ioctl(fd, 0x40047280, SERVICE)
+            try:
+                fcntl.ioctl(fd, IOC_CONNECT, SERVICE)
+            except OSError as e1:
+                print(f"x6525-trusty-bootcp: ioctl 0x40087280 failed ({e1}), trying 0x40047280", file=sys.stderr, flush=True)
+                fcntl.ioctl(fd, 0x40047280, SERVICE)
+        except _PokeInterrupt:
+            print("x6525-trusty-bootcp: connect timed out after 5s", file=sys.stderr, flush=True)
+            return 1
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0.0)
 
         table = build_table()
         payload = struct.pack("<I", cmd) + table
@@ -120,28 +157,58 @@ def send_kbc_cmd(cmd):
             return 1
 
         print(f"x6525-trusty-bootcp: waiting for reply ({TIPC_TIMEOUT_SEC}s max)...", flush=True)
-        rlist, _, _ = select.select([fd], [], [], float(TIPC_TIMEOUT_SEC))
+        t0 = time.monotonic()
+        deadline = t0 + TIPC_TIMEOUT_SEC
+        pokes = 0
+        try:
+            orig_cpus = sorted(os.sched_getaffinity(0))
+        except OSError:
+            orig_cpus = []
+
+        rlist = []
+        try:
+            while time.monotonic() < deadline:
+                rlist, _, _ = select.select([fd], [], [], 0.02)
+                if rlist:
+                    break
+                if orig_cpus:
+                    try:
+                        os.sched_setaffinity(0, {orig_cpus[pokes % len(orig_cpus)]})
+                    except OSError:
+                        pass
+                _poke_trusty_nop()
+                pokes += 1
+        finally:
+            if orig_cpus:
+                try:
+                    os.sched_setaffinity(0, orig_cpus)
+                except OSError:
+                    pass
+
         if not rlist:
-            print("x6525-trusty-bootcp: timed out waiting for reply", file=sys.stderr, flush=True)
+            print(f"x6525-trusty-bootcp: timed out waiting for reply (pokes={pokes})", file=sys.stderr, flush=True)
             return 1
 
         resp = os.read(fd, 64)
-        print(f"x6525-trusty-bootcp: got {len(resp)} bytes: {resp.hex()}", flush=True)
+        elapsed = time.monotonic() - t0
+        print(f"x6525-trusty-bootcp: got {len(resp)} bytes in {elapsed:.2f}s (pokes={pokes}): {resp.hex()}", flush=True)
         if len(resp) < 4:
             print("x6525-trusty-bootcp: short response", file=sys.stderr, flush=True)
             return 1
 
         val = struct.unpack("<i", resp[:4])[0]
-        if val != 0:
+        # Unisoc kernelbootcp replies with either 0 or (cmd | RESP_BIT=1),
+        # e.g. 0x01 for cmd=0 (VERIFY_ALL) and 0x03 for cmd=2 (UNLOCK_DDR).
+        if val not in (0, cmd | 1):
             print(f"x6525-trusty-bootcp: command {cmd} returned error {val}", file=sys.stderr, flush=True)
             return 1
-        print(f"x6525-trusty-bootcp: command {cmd} OK (0)", flush=True)
+        print(f"x6525-trusty-bootcp: command {cmd} OK (resp={val})", flush=True)
         return 0
     except Exception as e:
         print(f"x6525-trusty-bootcp: error sending command {cmd}: {e}", file=sys.stderr, flush=True)
         return 1
     finally:
-        signal.alarm(0)
+        signal.setitimer(signal.ITIMER_REAL, 0.0)
         if fd is not None:
             os.close(fd)
 
